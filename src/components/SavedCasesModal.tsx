@@ -119,7 +119,7 @@ export function SavedCasesModal({
                 className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-[#030712] bg-[#10B981] hover:bg-[#059669] rounded-xl transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">List Data</span>
+                <span className="hidden sm:inline">Kaydka</span>
               </button>
             )}
             <button

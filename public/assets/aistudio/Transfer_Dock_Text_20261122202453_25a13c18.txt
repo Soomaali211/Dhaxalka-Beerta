@@ -1,0 +1,657 @@
+MASTER PROMPT: COMPLETE APP RESTRUCTURING & MOBILE GIS PRINT LAYOUT DESIGNER
+
+PROJECT: BEERTA & DHAXALKA GIS
+
+You are a senior GIS software architect, mobile UI/UX designer, and full-stack engineer.
+
+Your task is to transform the EXISTING Beerta & Dhaxalka GIS application into a professional, mobile-first GIS workspace with a fully functional QGIS-inspired Print Layout Designer and a centralized Saved Maps Library.
+
+This is a major application restructuring, not a simple visual redesign.
+
+CRITICAL: Work directly with the existing project and its source code. Do not create an unrelated application, replace the existing GIS engine, or rebuild functionality that already works.
+
+---
+
+1. COMPLETE APPLICATION RESTRUCTURING
+
+The application must have ONLY THREE PRIMARY NAVIGATION SECTIONS:
+
+1. KHARIIDAD — GIS Workspace
+2. PRINT LAYOUT — Map composition and document design
+3. KAYD — Saved Maps Library
+
+Remove the existing:
+
+- Dhaxal Xisaabinta section.
+- CAD Studio section.
+- Their navigation buttons, screens, workflows and associated user-facing interfaces.
+
+Do not leave obsolete navigation items, empty pages, duplicate menus, or broken links.
+
+Important:
+
+- Remove the unwanted application modules from the active user interface.
+- Do not indiscriminately delete shared GIS functions, existing data, databases, geometry operations, or reusable components.
+- Preserve any underlying functionality that is required by the remaining GIS workspace.
+- Do not damage existing saved projects or geographic data.
+
+2. NEW MOBILE NAVIGATION DESIGN
+
+Implement a clean, modern, responsive navigation system inspired by the supplied reference image.
+
+The three sections must be visually distinct and easy to access.
+
+Navigation 1: KHARIIDAD
+
+Purpose: Main GIS workspace.
+
+This is where users:
+
+- View geographic data.
+- Manage Blocks and Plots.
+- View boundaries and roads.
+- Control map layers.
+- Manage IDs and labels.
+- Navigate and zoom the map.
+- Select geographic features.
+- Access existing GIS tools.
+
+Preserve the existing map engine and its geographic capabilities.
+
+Navigation 2: PRINT LAYOUT
+
+Purpose: Professional cartographic composition and printing.
+
+This becomes the main document-design workspace.
+
+It must provide a complete QGIS-inspired Print Layout Designer adapted specifically for mobile devices.
+
+Navigation 3: KAYD
+
+Purpose: Centralized storage and management of saved maps.
+
+All saved maps must be accessible here.
+
+The interface should use:
+
+- Map thumbnails.
+- Search.
+- Filtering.
+- Sorting.
+- Map names.
+- Creation and modification dates.
+- Quick actions.
+
+---
+
+3. PRINT LAYOUT DESIGNER — CORE REQUIREMENTS
+
+This is the most important new module.
+
+Implement a genuine GIS Print Layout Designer, not a normal map preview with a few export buttons.
+
+The designer must operate on the principle:
+
+WYSIWYG — What You See Is What You Print.
+
+The canvas must represent the actual page that will be printed or exported.
+
+The PDF export must faithfully reproduce the final canvas, including map items, labels, legends, symbols, text, scale bars, and other layout elements.
+
+3.1 Clean Default Layout
+
+When the user opens Print Layout, show a clean, blank page.
+
+Do NOT automatically insert:
+
+- Dashboard maps.
+- Satellite imagery.
+- Blocks.
+- Plots.
+- Legends.
+- North arrows.
+- Scale bars.
+- Statistics.
+- Logos.
+
+The user must decide what to add.
+
+Default page:
+
+- A4 Portrait.
+- White background.
+- Editable page margins.
+- Optional grid and alignment guides.
+- High-resolution rendering.
+- Zoom and Fit to Page.
+
+Support:
+
+- A4, A3, A2, A1.
+- Portrait and Landscape.
+- Custom page dimensions.
+- Measurement units: mm, cm, inches.
+
+3.2 ADD MAP TOOL
+
+Implement a functional Add Map tool inspired by QGIS Print Layout.
+
+Workflow:
+
+1. User selects Add Map.
+2. User draws a rectangular map frame on the blank page.
+3. The application inserts a GIS map into that frame.
+4. The user can independently configure the map.
+5. The user can resize, move, rotate, zoom and change the map extent.
+
+The inserted map must be connected to the existing GIS data engine.
+
+Support multiple independent map frames on one page.
+
+For example:
+
+- Main map.
+- Overview map.
+- Detailed map.
+- Location map.
+
+Each map frame must have independent properties.
+
+3.3 MAP LAYER CONTROL
+
+The user must control which geographic layers appear inside each map frame.
+
+Support existing available layers, including:
+
+- Blocks.
+- Plots.
+- Roads.
+- Boundaries.
+- Special plots.
+- Additional geographic layers.
+
+Each layer must have:
+
+- Visibility toggle.
+- Styling controls where supported.
+- Layer ordering.
+- Opacity.
+- Line and fill styling where supported.
+
+Changing layer visibility must immediately update the map preview.
+
+Do not create duplicate geographic data or duplicate GIS layers.
+
+3.4 BACKGROUND MAP CONTROL
+
+The background map must be OPTIONAL.
+
+Available choices should include:
+
+- Satellite imagery.
+- Street map.
+- Terrain map.
+- Other existing supported basemaps.
+- No Background Map.
+
+The user must be able to completely remove the background imagery while keeping geographic boundaries, blocks, plots, roads and other vector layers visible.
+
+This is especially important for clean cadastral maps.
+
+Do not force satellite imagery to appear in every map.
+
+Respect the existing basemap provider configuration and API requirements.
+
+3.5 LABELS AND IDS
+
+Provide independent label controls for each map frame.
+
+The user must be able to:
+
+- Show or hide Block IDs.
+- Show or hide Plot IDs.
+- Show or hide other supported labels.
+- Change font size.
+- Change font family.
+- Change text color.
+- Change text alignment.
+- Configure label placement where supported.
+
+The labels in the preview must match the exported PDF.
+
+3.6 LEGEND DESIGNER
+
+Implement a functional, editable Legend tool.
+
+The user must be able to:
+
+- Add a legend.
+- Select which layers appear.
+- Remove individual legend entries.
+- Change display names.
+- Change the order of entries.
+- Configure symbols.
+- Change font sizes.
+- Change legend title.
+- Control background and borders.
+- Move and resize the legend.
+
+The legend must reflect the actual visible map layers when automatically synchronized, while still allowing manual customization.
+
+3.7 NORTH ARROW
+
+Provide a North Arrow tool.
+
+Allow:
+
+- Different arrow styles.
+- Rotation.
+- Size.
+- Position.
+- Visibility.
+
+3.8 SCALE BAR
+
+Provide a Scale Bar tool.
+
+Allow:
+
+- Automatic synchronization with the selected map frame scale.
+- Distance units.
+- Segment count.
+- Segment length.
+- Labels.
+- Font size.
+- Color.
+- Position.
+- Size.
+
+If the map scale changes, the scale bar must update correctly.
+
+3.9 MAP INFORMATION AND STATISTICS
+
+Provide a Map Information tool.
+
+The user can insert selected GIS statistics, including:
+
+- Total Blocks.
+- Total Plots.
+- Half Plots.
+- Total land area.
+- Other available project statistics.
+
+Statistics must be retrieved from actual GIS data.
+
+Never invent values or hardcode sample numbers.
+
+Allow the user to select which statistics appear.
+
+Support automatic updates when the underlying geographic data changes.
+
+3.10 OTHER DESIGN ELEMENTS
+
+Support:
+
+- Add Text.
+- Add Image.
+- Add Logo.
+- Add Rectangle.
+- Add Circle.
+- Add Line.
+- Add Table.
+- Add Page Title.
+- Add Footer.
+- Add Date.
+- Add Location Information.
+
+Every element must be independently selectable, movable, resizable, editable and deletable.
+
+---
+
+4. MOBILE-FIRST TOOLBAR ARCHITECTURE
+
+Do not simply shrink a desktop QGIS interface to fit a mobile screen.
+
+Design specifically for touch-based Android devices.
+
+Use a HYBRID FLOATING TOOLBAR SYSTEM.
+
+LEFT-SIDE TOOLBAR
+
+Contains map composition and visibility tools:
+
+- Layers.
+- Labels.
+- Legend.
+- North Arrow.
+- Scale Bar.
+- Map Information.
+- Image.
+
+When tapped, the relevant tool panel should slide out from the left side.
+
+RIGHT-SIDE TOOLBAR
+
+Contains editing and placement tools:
+
+- Select.
+- Move.
+- Text.
+- Shape.
+- Image.
+- Table.
+- Delete.
+- Additional tools.
+
+The relevant properties panel should slide out from the right side.
+
+BOTTOM TOOLBAR
+
+Contains primary actions:
+
+- Undo.
+- Redo.
+- Zoom.
+- Fit to Page.
+- Add Page.
+- More.
+- Save.
+- Export PDF.
+
+Important interface rules:
+
+- Side toolbars should primarily use icons.
+- Do not permanently display large text labels.
+- Tool panels must be collapsible.
+- Avoid covering important portions of the canvas.
+- Use mobile-friendly touch targets.
+- Support pinch-to-zoom and touch-based movement.
+- Only open the relevant properties panel when needed.
+- Prevent multiple unnecessary panels from overlapping.
+
+The page canvas must remain the primary visual focus.
+
+---
+
+5. PRINT PREVIEW AND RENDERING ENGINE
+
+Implement an actual print-layout rendering system.
+
+The preview and exported document must use the same layout definitions and rendering logic.
+
+Requirements:
+
+- Accurate page dimensions.
+- Correct aspect ratio.
+- Accurate element positions.
+- Consistent fonts.
+- Correct map extent.
+- Correct scale bar.
+- Correct legend.
+- Correct labels.
+- Correct symbols.
+- Correct background visibility.
+- High-resolution output.
+
+Support:
+
+- PDF.
+- PNG.
+- JPG.
+- SVG where technically supported.
+
+Do not implement PDF export as a screenshot of the mobile interface.
+
+The exported document must contain only the page content, not the application's toolbars, buttons, navigation, or editor interface.
+
+Preserve geographic accuracy and map scale.
+
+---
+
+6. SAVE LAYOUT AND MULTIPLE LAYOUTS
+
+Users must be able to save their layout work.
+
+Implement:
+
+- Save Layout.
+- Save As.
+- Duplicate Layout.
+- Rename Layout.
+- Delete Layout.
+- Reopen Layout.
+- Continue Editing.
+- Multiple layouts per saved map.
+
+A saved layout must preserve:
+
+- Page settings.
+- Map frames.
+- Map extents.
+- Layer visibility.
+- Label settings.
+- Legend configuration.
+- North Arrow.
+- Scale Bar.
+- Statistics.
+- Text.
+- Images.
+- Element positions and dimensions.
+- Other layout properties.
+
+When reopening a layout, restore the exact previous design.
+
+Do not save only a PDF or screenshot.
+
+Persist the editable layout configuration.
+
+---
+
+7. KAYD — SAVED MAPS LIBRARY
+
+Transform the existing Xog & Dejin section into a proper Saved Maps Library.
+
+This is the central location for geographic projects saved by the user.
+
+Each saved map must have:
+
+- Unique project ID.
+- Map name.
+- Thumbnail.
+- Geographic data reference.
+- Blocks count.
+- Plots count.
+- Area information when available.
+- Creation date.
+- Last modified date.
+- Associated layouts.
+
+Available actions:
+
+1. Open Map.
+2. Edit Map.
+3. Open in Print Layout.
+4. Duplicate.
+5. Rename.
+6. Delete.
+7. View Details.
+
+Provide:
+
+- Search.
+- Filtering.
+- Sorting.
+- Grid and list views.
+- Empty-state screen.
+- Confirmation before deletion.
+
+IMPORTANT:
+
+Saving a map and saving a print layout are different operations.
+
+The geographic project must remain separate from its print-layout documents.
+
+One saved geographic project may contain multiple saved print layouts.
+
+Avoid duplicate project records and unnecessary data duplication.
+
+Deleting a layout must not delete the geographic project.
+
+Deleting a geographic project must require an explicit confirmation and appropriate dependency handling.
+
+---
+
+8. USER EXPERIENCE AND VISUAL DESIGN
+
+Use the existing application's visual identity as the starting point.
+
+Preferred style:
+
+- Dark navy interface.
+- Green primary actions.
+- Subtle glassmorphism.
+- Clean typography.
+- Rounded panels.
+- Clear icons.
+- Professional GIS appearance.
+
+The interface must be optimized for:
+
+- Android smartphones.
+- Mobile Chrome.
+- Different screen sizes.
+- Touch interaction.
+
+Do not overcrowd the screens.
+
+Avoid repeating identical actions in different sections.
+
+Apply the principle:
+
+ONE FUNCTION = ONE CLEAR ENTRY POINT.
+
+Use appropriate bottom sheets, floating panels and responsive toolbars.
+
+---
+
+9. DATA INTEGRITY AND BACKWARD COMPATIBILITY
+
+This requirement is mandatory.
+
+Before changing code:
+
+1. Inspect the complete existing project structure.
+2. Identify the existing GIS engine.
+3. Identify geographic data models.
+4. Identify current map rendering.
+5. Identify existing export functionality.
+6. Identify storage and persistence mechanisms.
+7. Identify shared components and dependencies.
+8. Identify the existing navigation architecture.
+
+Do not assume how the project is implemented.
+
+Preserve all working functionality that belongs to the new application structure.
+
+Do not:
+
+- Rewrite the GIS engine unnecessarily.
+- Replace working geometry calculations.
+- Change Block IDs.
+- Change Plot IDs.
+- Recalculate geographic data without a valid reason.
+- Modify original geographic geometries.
+- Introduce duplicate datasets.
+- Break existing map layers.
+- Replace real data with sample data.
+- Remove existing working map interactions.
+
+If a new component is needed, integrate it with the existing architecture.
+
+Use reusable components and maintainable code.
+
+---
+
+10. IMPLEMENTATION AND TESTING
+
+Do not stop after creating a visual mockup.
+
+All visible controls must work.
+
+Implement and test:
+
+1. Opening all three navigation sections.
+2. Removing the old Dhaxal Xisaabinta and CAD Studio interfaces.
+3. Opening a blank Print Layout.
+4. Selecting page size.
+5. Adding a map frame.
+6. Connecting the map to existing GIS data.
+7. Changing map extent.
+8. Hiding and showing layers.
+9. Removing satellite background.
+10. Editing labels.
+11. Adding and editing a legend.
+12. Adding North Arrow.
+13. Adding Scale Bar.
+14. Adding map statistics.
+15. Adding and moving text and images.
+16. Undo and Redo.
+17. Saving a layout.
+18. Reopening a saved layout.
+19. Saving a geographic map.
+20. Finding it in Kayd.
+21. Exporting PDF.
+22. Verifying that the PDF matches the print preview.
+
+Test on a mobile viewport and an actual touch-oriented layout.
+
+Check for:
+
+- Broken navigation.
+- JavaScript errors.
+- Missing data.
+- Rendering problems.
+- Incorrect page dimensions.
+- Export failures.
+- Data loss.
+
+---
+
+11. REQUIRED DELIVERY
+
+Complete the implementation in the existing project.
+
+Do not merely provide recommendations or instructions.
+
+Your job is to make the actual code changes.
+
+At completion, provide a concise implementation report containing:
+
+1. What was removed.
+2. What was retained.
+3. What was newly implemented.
+4. How the three navigation sections work.
+5. How saved maps and layouts are stored.
+6. Which export formats work.
+7. Which tests passed.
+8. Any genuine remaining technical limitations.
+
+Do not claim that a feature works unless it has been implemented and tested.
+
+FINAL DEVELOPMENT PRINCIPLE
+
+The finished application must become a professional mobile GIS and cartographic production system.
+
+The user should be able to:
+
+- Manage geographic data in Khariidad.
+- Open a blank page in Print Layout.
+- Add maps manually, just like QGIS.
+- Control every visible element.
+- Remove or select background maps.
+- Design professional cartographic documents.
+- Save geographic projects in Kayd.
+- Save multiple editable layouts for each project.
+- Export accurate, high-quality PDF maps.
+
+Build on the existing application. Preserve its working GIS foundation. Implement the new architecture without introducing unrelated functionality.

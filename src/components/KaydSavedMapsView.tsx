@@ -1,0 +1,788 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Cloud,
+  Copy,
+  Edit3,
+  Eye,
+  FileText,
+  FolderOpen,
+  Grid,
+  List as ListIcon,
+  Map as MapIcon,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { CaseLifecycleStatus, SavedInheritanceCase } from '../types/inheritance';
+import { SubdivisionComputationResult } from '../types/landSubdivision';
+import { PrintLayoutDocument } from '../types/printLayout';
+import { CASE_STATUS_METADATA, doesCaseHoldImportantData } from '../utils/caseManagementEngine';
+import { generateProjectThumbnailSvg, svgToDataUrl } from '../utils/mapThumbnailGenerator';
+import { getLayoutsForProject } from '../utils/printLayoutStorage';
+import { computeSavedCaseUnifiedMetrics, computeUnifiedFarmMetrics } from '../utils/unifiedMetrics';
+
+export type KaydFilterMode = 'all' | 'with_map' | 'with_layouts' | 'mapless';
+export type KaydSortMode = 'newest' | 'oldest' | 'name_asc' | 'plots_desc';
+
+interface KaydSavedMapsViewProps {
+  savedCases: SavedInheritanceCase[];
+  activeCaseId: string;
+  liveSubdivisionResult: SubdivisionComputationResult | null;
+  allPrintLayouts: PrintLayoutDocument[];
+  onOpenProjectOnMap: (projectId: string) => void;
+  onOpenProjectInPrintLayout: (projectId: string, layoutId?: string) => void;
+  onCreateNewProject: () => void;
+  onDuplicateProject: (projectId: string) => void;
+  onRenameOrEditProject: (
+    projectId: string,
+    updates: { caseName: string; description: string; status: CaseLifecycleStatus }
+  ) => void;
+  onDeleteProject: (projectId: string) => void;
+  onDuplicateLayout: (layoutId: string) => void;
+  onRenameLayout: (layoutId: string, newName: string) => void;
+  onDeleteLayout: (layoutId: string) => void;
+  onOpenBackupRestore: () => void;
+}
+
+export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
+  savedCases,
+  activeCaseId,
+  liveSubdivisionResult,
+  allPrintLayouts,
+  onOpenProjectOnMap,
+  onOpenProjectInPrintLayout,
+  onCreateNewProject,
+  onDuplicateProject,
+  onRenameOrEditProject,
+  onDeleteProject,
+  onDuplicateLayout,
+  onRenameLayout,
+  onDeleteLayout,
+  onOpenBackupRestore,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<KaydFilterMode>('all');
+  const [sortMode, setSortMode] = useState<KaydSortMode>('newest');
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+
+  const [detailsProjectId, setDetailsProjectId] = useState<string | null>(null);
+  const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editStatus, setEditStatus] = useState<CaseLifecycleStatus>('socda');
+
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
+  const [renamingLayoutName, setRenamingLayoutName] = useState('');
+
+  const liveMetrics = useMemo(
+    () =>
+      liveSubdivisionResult
+        ? computeUnifiedFarmMetrics(undefined, liveSubdivisionResult, true)
+        : null,
+    [liveSubdivisionResult]
+  );
+
+  const enrichedProjects = useMemo(() => {
+    return savedCases.map((c) => {
+      const isLive = c.id === activeCaseId;
+      const metrics = computeSavedCaseUnifiedMetrics(c, isLive ? liveMetrics : null);
+      const layouts = getLayoutsForProject(allPrintLayouts, c.id);
+      const thumbSvg = generateProjectThumbnailSvg(
+        c,
+        isLive ? liveSubdivisionResult : null,
+        192,
+        120
+      );
+      return {
+        record: c,
+        isLive,
+        metrics,
+        layouts,
+        thumbUrl: svgToDataUrl(thumbSvg),
+      };
+    });
+  }, [savedCases, activeCaseId, liveMetrics, liveSubdivisionResult, allPrintLayouts]);
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return enrichedProjects
+      .filter((item) => {
+        if (filterMode === 'with_map' && !item.record.hasMapGeometry) return false;
+        if (filterMode === 'mapless' && item.record.hasMapGeometry) return false;
+        if (filterMode === 'with_layouts' && item.layouts.length === 0) return false;
+        if (!q) return true;
+        return (
+          item.record.caseName.toLowerCase().includes(q) ||
+          item.record.referenceNumber.toLowerCase().includes(q) ||
+          (item.record.description || '').toLowerCase().includes(q) ||
+          (item.record.linkedGeometrySourceLabel || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (sortMode === 'newest') {
+          return (b.record.updatedAt || b.record.savedAt).localeCompare(
+            a.record.updatedAt || a.record.savedAt
+          );
+        }
+        if (sortMode === 'oldest') {
+          return (a.record.savedAt || '').localeCompare(b.record.savedAt || '');
+        }
+        if (sortMode === 'name_asc') {
+          return a.record.caseName.localeCompare(b.record.caseName);
+        }
+        return (b.metrics.fullPlotsCount || 0) - (a.metrics.fullPlotsCount || 0);
+      });
+  }, [enrichedProjects, searchQuery, filterMode, sortMode]);
+
+  const openEditModal = (c: SavedInheritanceCase) => {
+    setEditingProjectId(c.id);
+    setEditName(c.caseName);
+    setEditDesc(c.description || '');
+    setEditStatus(c.status);
+  };
+
+  const detailItem = detailsProjectId
+    ? enrichedProjects.find((x) => x.record.id === detailsProjectId) || null
+    : null;
+  const deleteTargetItem = deleteConfirmId
+    ? enrichedProjects.find((x) => x.record.id === deleteConfirmId) || null
+    : null;
+
+  return (
+    <div className="min-h-[calc(100dvh-7.5rem)] bg-[#060d18] text-[#e8eef7] p-3 sm:p-5 pb-24 space-y-4">
+      {/* Top Library Header */}
+      <div className="rounded-3xl bg-[#0a1220] border border-[#223250] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg sm:text-xl font-extrabold tracking-tight text-[#e8eef7]">
+            KAYD · Maktabadda Khariidadaha
+          </h2>
+          <p className="text-xs text-[#a9b8d0] mt-0.5">
+            {savedCases.length} Mashruuc Joograafi ah · {allPrintLayouts.length} Print Layouts oo madax-bannaan
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenBackupRestore}
+            className="min-h-[42px] px-3.5 rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/60 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Cloud className="w-4 h-4 text-[#22c55e]" />
+            <span>Google Drive</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onCreateNewProject}
+            className="min-h-[42px] px-4 rounded-2xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] text-xs font-black flex items-center gap-1.5 shadow-lg cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>Mashruuc Cusub</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Search, Filter, Sort & Grid/List Controls */}
+      <div className="rounded-2xl bg-[#0a1220] border border-[#223250] p-3 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Raadi magaca khariidadda, tixraaca (KIIS-...), ama faylka..."
+              className="w-full min-h-[40px] pl-9 pr-3 rounded-xl bg-[#060d18] border border-[#223250] focus:border-[#22c55e] text-xs text-[#e8eef7] outline-none"
+            />
+          </div>
+
+          <select
+            value={sortMode}
+            onChange={(e) => setSortMode(e.target.value as KaydSortMode)}
+            aria-label="Kala saar"
+            className="min-h-[40px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 text-xs font-semibold text-[#e8eef7]"
+          >
+            <option value="newest">Ugu dambeeyey</option>
+            <option value="oldest">Ugu horreeyey</option>
+            <option value="name_asc">Magaca (A-Z)</option>
+            <option value="plots_desc">Plots Ugu Badan</option>
+          </select>
+
+          <div className="inline-flex rounded-xl bg-[#060d18] border border-[#223250] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setViewMode('grid')}
+              aria-label="Grid View"
+              className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center cursor-pointer ${
+                viewMode === 'grid' ? 'bg-[#22c55e] text-[#060d18]' : 'text-[#a9b8d0]'
+              }`}
+            >
+              <Grid className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('list')}
+              aria-label="List View"
+              className={`min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center cursor-pointer ${
+                viewMode === 'list' ? 'bg-[#22c55e] text-[#060d18]' : 'text-[#a9b8d0]'
+              }`}
+            >
+              <ListIcon className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { id: 'all', label: `Dhammaan (${enrichedProjects.length})` },
+              {
+                id: 'with_map',
+                label: `Khariidad Leh (${enrichedProjects.filter((x) => x.record.hasMapGeometry).length})`,
+              },
+              {
+                id: 'with_layouts',
+                label: `Layouts Leh (${enrichedProjects.filter((x) => x.layouts.length > 0).length})`,
+              },
+              {
+                id: 'mapless',
+                label: `Bilaa Khariidad (${enrichedProjects.filter((x) => !x.record.hasMapGeometry).length})`,
+              },
+            ] as { id: KaydFilterMode; label: string }[]
+          ).map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              onClick={() => setFilterMode(chip.id)}
+              className={`px-3 py-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
+                filterMode === chip.id
+                  ? 'bg-[#22c55e] text-[#060d18]'
+                  : 'bg-[#111b2e] border border-[#223250] text-[#a9b8d0] hover:text-white'
+              }`}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Empty State */}
+      {filteredProjects.length === 0 ? (
+        <div className="rounded-3xl bg-[#0a1220] border border-dashed border-[#223250] p-10 text-center space-y-3">
+          <MapIcon className="w-10 h-10 text-[#64748B] mx-auto" />
+          <div className="text-sm font-extrabold text-[#e8eef7]">
+            Lama helin khariidad ku habboon raadintaada
+          </div>
+          <p className="text-xs text-[#a9b8d0] max-w-sm mx-auto">
+            Waxaad abuuri kartaa mashruuc cusub ama waxaad nadiifin kartaa miiraha raadinta.
+          </p>
+          <div className="flex justify-center gap-2 pt-1">
+            {searchQuery || filterMode !== 'all' ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setFilterMode('all');
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-[#111b2e] border border-[#223250] text-xs font-bold cursor-pointer"
+              >
+                Nadiifi Raadinta
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={onCreateNewProject}
+              className="min-h-[40px] px-4 rounded-xl bg-[#22c55e] text-[#060d18] text-xs font-black cursor-pointer"
+            >
+              + Mashruuc Cusub
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className={
+            viewMode === 'grid'
+              ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5'
+              : 'space-y-3'
+          }
+        >
+          {filteredProjects.map(({ record, isLive, metrics, layouts, thumbUrl }) => {
+            const statusMeta = CASE_STATUS_METADATA[record.status];
+            return (
+              <article
+                key={record.id}
+                className={`rounded-3xl bg-[#0a1220] border transition-colors overflow-hidden flex ${
+                  viewMode === 'list' ? 'flex-col sm:flex-row' : 'flex-col'
+                } ${isLive ? 'border-[#22c55e]/70 shadow-[0_0_24px_rgba(34,197,94,0.12)]' : 'border-[#223250]'}`}
+              >
+                {/* SVG Map Thumbnail Preview */}
+                <div
+                  onClick={() => onOpenProjectOnMap(record.id)}
+                  className={`relative bg-[#07101E] shrink-0 cursor-pointer group ${
+                    viewMode === 'list' ? 'sm:w-48 h-32 sm:h-auto' : 'w-full h-36'
+                  }`}
+                >
+                  <img
+                    src={thumbUrl}
+                    alt={`Khariidadda ${record.caseName}`}
+                    className="w-full h-full object-cover"
+                  />
+                  <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-lg bg-[#060d18]/90 border border-[#223250] font-mono-numbers text-[10px] font-bold text-[#22c55e]">
+                      {record.referenceNumber}
+                    </span>
+                    {isLive && (
+                      <span className="px-2 py-0.5 rounded-lg bg-[#22c55e] text-[#060d18] text-[10px] font-black">
+                        FURAN
+                      </span>
+                    )}
+                  </div>
+                  <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-lg bg-[#060d18]/90 border border-[#223250] text-[10px] font-bold text-[#e8eef7]">
+                    {layouts.length} Layout
+                  </div>
+                </div>
+
+                {/* Card Body */}
+                <div className="flex-1 p-3.5 flex flex-col justify-between gap-3 min-w-0">
+                  <div className="space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="text-sm font-extrabold text-[#e8eef7] line-clamp-1">
+                        {record.caseName}
+                      </h3>
+                      <span
+                        className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-[#111b2e] border border-[#223250] shrink-0"
+                        style={{ color: statusMeta.dotHex }}
+                      >
+                        {statusMeta.labelSomali}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-[#a9b8d0] truncate">
+                      {record.hasMapGeometry
+                        ? record.linkedGeometrySourceLabel || 'Khariidad GIS'
+                        : 'Bilaa khariidad'}
+                    </div>
+
+                    {/* Real Geographic Metrics Row */}
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 text-[11px] font-mono-numbers">
+                      <div className="rounded-xl bg-[#060d18] border border-[#223250] px-2 py-1.5">
+                        <div className="text-[9px] text-[#94A3B8] uppercase">Blocks</div>
+                        <div className="font-bold text-[#e8eef7]">{metrics.blocksCount}</div>
+                      </div>
+                      <div className="rounded-xl bg-[#060d18] border border-[#223250] px-2 py-1.5">
+                        <div className="text-[9px] text-[#94A3B8] uppercase">Plots / Half</div>
+                        <div className="font-bold text-[#22c55e]">
+                          {metrics.fullPlotsCount}
+                          {metrics.halfPlotsCount > 0 ? `+${metrics.halfPlotsCount}h` : ''}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-[#060d18] border border-[#223250] px-2 py-1.5">
+                        <div className="text-[9px] text-[#94A3B8] uppercase">Bedka</div>
+                        <div className="font-bold text-[#e8eef7] truncate">
+                          {metrics.boundaryAreaHa > 0
+                            ? `${metrics.boundaryAreaHa} ha`
+                            : `${metrics.allPlotsAreaSqM.toLocaleString()} m²`}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[10px] text-[#94A3B8] flex items-center justify-between pt-0.5">
+                      <span>Abuuray: {record.caseDate || record.savedAt.slice(0, 10)}</span>
+                      <span>La beddelay: {(record.updatedAt || record.savedAt).slice(0, 10)}</span>
+                    </div>
+                  </div>
+
+                  {/* All 7 Management Actions */}
+                  <div className="space-y-1.5 pt-1 border-t border-[#223250]/80">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProjectOnMap(record.id)}
+                        className="min-h-[38px] rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>Fur Khariidad</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onOpenProjectInPrintLayout(record.id, layouts[0]?.id)}
+                        className="min-h-[38px] rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e] text-xs font-extrabold text-[#e8eef7] flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-[#22c55e]" />
+                        <span>Print Layout</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(record)}
+                        title="Wax ka beddel / Magacow"
+                        className="min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>Beddel</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onDuplicateProject(record.id)}
+                        title="Nuqul ka samee"
+                        className="min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Nuqul</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDetailsProjectId(record.id)}
+                        title="Eeg Faahfaahinta & Layouts"
+                        className="min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>Eeg</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(record.id)}
+                        title="Tirtir Mashruuca"
+                        className="min-h-[34px] rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 text-rose-300 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>Tirtir</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Project Edit / Rename Modal */}
+      {editingProjectId && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setEditingProjectId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#0a1220] border border-[#223250] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold">Wax ka Beddel Mashruuca</h3>
+              <button
+                type="button"
+                onClick={() => setEditingProjectId(null)}
+                className="p-1.5 rounded-lg text-[#a9b8d0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="text-[11px] font-bold text-[#a9b8d0] block mb-1">
+                  Magaca Khariidadda / Mashruuca
+                </label>
+                <input
+                  type="text"
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#060d18] border border-[#223250] px-3 text-xs"
+                />
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-[#a9b8d0] block mb-1">
+                  Xaaladda Mashruuca
+                </label>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as CaseLifecycleStatus)}
+                  className="w-full min-h-[40px] rounded-xl bg-[#060d18] border border-[#223250] px-3 text-xs"
+                >
+                  {(Object.keys(CASE_STATUS_METADATA) as CaseLifecycleStatus[]).map((st) => (
+                    <option key={st} value={st}>
+                      {CASE_STATUS_METADATA[st].labelSomali}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-[#a9b8d0] block mb-1">Faahfaahin</label>
+                <textarea
+                  rows={3}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full rounded-xl bg-[#060d18] border border-[#223250] p-3 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingProjectId(null)}
+                className="min-h-[40px] px-4 rounded-xl bg-[#111b2e] border border-[#223250] text-xs font-bold cursor-pointer"
+              >
+                Ka noqo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (editName.trim()) {
+                    onRenameOrEditProject(editingProjectId, {
+                      caseName: editName.trim(),
+                      description: editDesc,
+                      status: editStatus,
+                    });
+                    setEditingProjectId(null);
+                  }
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-[#22c55e] text-[#060d18] text-xs font-black cursor-pointer"
+              >
+                Kaydi Isbeddelka
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Details & Associated Print Layouts Inspector Modal */}
+      {detailItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDetailsProjectId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg max-h-[88dvh] rounded-3xl bg-[#0a1220] border border-[#223250] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[#223250] flex items-center justify-between">
+              <div>
+                <div className="text-[11px] font-mono-numbers text-[#22c55e] font-bold">
+                  {detailItem.record.referenceNumber}
+                </div>
+                <h3 className="text-base font-extrabold">{detailItem.record.caseName}</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailsProjectId(null)}
+                className="p-2 rounded-xl text-[#a9b8d0] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="rounded-2xl overflow-hidden border border-[#223250] bg-[#060d18] h-40">
+                <img
+                  src={detailItem.thumbUrl}
+                  alt={detailItem.record.caseName}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 font-mono-numbers">
+                <div className="rounded-xl bg-[#060d18] border border-[#223250] p-2.5">
+                  <div className="text-[10px] text-[#94A3B8]">Blocks / Plots</div>
+                  <div className="font-bold mt-0.5">
+                    {detailItem.metrics.blocksCount} Blk · {detailItem.metrics.fullPlotsCount} Full ·{' '}
+                    {detailItem.metrics.halfPlotsCount} Half
+                  </div>
+                </div>
+                <div className="rounded-xl bg-[#060d18] border border-[#223250] p-2.5">
+                  <div className="text-[10px] text-[#94A3B8]">Bedka Xuduudka / Plots</div>
+                  <div className="font-bold mt-0.5">
+                    {detailItem.metrics.boundaryAreaSqM.toLocaleString()} m² ({detailItem.metrics.boundaryAreaHa}{' '}
+                    ha)
+                  </div>
+                </div>
+              </div>
+
+              {detailItem.record.description && (
+                <p className="rounded-xl bg-[#060d18] border border-[#223250] p-3 text-[#cbd5e1]">
+                  {detailItem.record.description}
+                </p>
+              )}
+
+              {/* Separate Linked Print Layouts Section */}
+              <div className="space-y-2 pt-2 border-t border-[#223250]">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-[#e8eef7]">
+                    Print Layouts-ka Khariidaddan ({detailItem.layouts.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDetailsProjectId(null);
+                      onOpenProjectInPrintLayout(detailItem.record.id);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#22c55e] text-[#060d18] text-[11px] font-black cursor-pointer"
+                  >
+                    + Layout Cusub
+                  </button>
+                </div>
+
+                {detailItem.layouts.length === 0 ? (
+                  <p className="text-[#94A3B8] text-[11px] rounded-xl bg-[#060d18] border border-[#223250] p-3">
+                    Weli lama kaydin Print Layout ku xidhan khariidaddan.
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {detailItem.layouts.map((ly) => (
+                      <div
+                        key={ly.id}
+                        className="rounded-xl bg-[#060d18] border border-[#223250] p-2.5 flex items-center justify-between gap-2"
+                      >
+                        {renamingLayoutId === ly.id ? (
+                          <div className="flex-1 flex gap-1.5">
+                            <input
+                              type="text"
+                              value={renamingLayoutName}
+                              onChange={(e) => setRenamingLayoutName(e.target.value)}
+                              className="flex-1 rounded-lg bg-[#111b2e] border border-[#223250] px-2 py-1 text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onRenameLayout(ly.id, renamingLayoutName);
+                                setRenamingLayoutId(null);
+                              }}
+                              className="px-2 rounded-lg bg-[#22c55e] text-[#060d18] font-bold text-[11px] cursor-pointer"
+                            >
+                              Kaydi
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="min-w-0">
+                              <div className="font-bold flex items-center gap-1.5 truncate">
+                                <FileText className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+                                <span className="truncate">{ly.name}</span>
+                              </div>
+                              <div className="text-[10px] text-[#94A3B8]">
+                                {ly.pageConfig.sizePreset} {ly.pageConfig.orientation} ·{' '}
+                                {ly.pages.length} bog · {ly.elements.length} shay
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setDetailsProjectId(null);
+                                  onOpenProjectInPrintLayout(detailItem.record.id, ly.id);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-[#111b2e] border border-[#223250] text-[10px] font-bold hover:border-[#22c55e] cursor-pointer"
+                              >
+                                Fur
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingLayoutId(ly.id);
+                                  setRenamingLayoutName(ly.name);
+                                }}
+                                className="p-1.5 rounded-lg hover:bg-[#111b2e] text-[#a9b8d0] cursor-pointer"
+                                title="Magaca ka beddel"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDuplicateLayout(ly.id)}
+                                className="p-1.5 rounded-lg hover:bg-[#111b2e] text-[#a9b8d0] cursor-pointer"
+                                title="Nuqul ka samee"
+                              >
+                                <Copy className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDeleteLayout(ly.id)}
+                                className="p-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400 cursor-pointer"
+                                title="Tirtir Layout"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Explicit Safe Delete Confirmation Dialog */}
+      {deleteTargetItem && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setDeleteConfirmId(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#0a1220] border border-rose-500/50 p-5 space-y-4"
+          >
+            <div className="space-y-1">
+              <h3 className="text-base font-extrabold text-rose-300">
+                Ma hubtaa inaad tirtirto mashruucan?
+              </h3>
+              <p className="text-xs text-[#cbd5e1]">
+                Waxaad tirtiraysaa <strong>{deleteTargetItem.record.caseName}</strong> (
+                {deleteTargetItem.record.referenceNumber}).
+              </p>
+            </div>
+
+            {doesCaseHoldImportantData(deleteTargetItem.record) && (
+              <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-200 space-y-1">
+                <div>
+                  Xogta GIS: {deleteTargetItem.metrics.blocksCount} Blocks ·{' '}
+                  {deleteTargetItem.metrics.fullPlotsCount} Plots
+                </div>
+                {deleteTargetItem.layouts.length > 0 && (
+                  <div>
+                    Sidoo kale waxaa lala tirtirayaa {deleteTargetItem.layouts.length} Print Layout oo ku xidhan!
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmId(null)}
+                className="min-h-[40px] px-4 rounded-xl bg-[#111b2e] border border-[#223250] text-xs font-bold cursor-pointer"
+              >
+                Maya, ka noqo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = deleteTargetItem.record.id;
+                  setDeleteConfirmId(null);
+                  onDeleteProject(id);
+                }}
+                className="min-h-[40px] px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer"
+              >
+                Haa, Tirtir Hadda
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

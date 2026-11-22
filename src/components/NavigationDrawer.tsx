@@ -1,20 +1,14 @@
 import React from 'react';
 import {
-  Home,
-  Calculator,
-  TableProperties,
-  X,
+  Archive,
   DatabaseBackup,
-  BookOpen,
-  Sparkles,
   FolderOpen,
-  Wrench,
-  LayoutDashboard,
-  Map,
   Info,
-  Download,
+  Map as MapIcon,
+  Printer,
+  X,
 } from 'lucide-react';
-import { Currency, SavedInheritanceCase } from '../types/inheritance';
+import { SavedInheritanceCase } from '../types/inheritance';
 import { CASE_STATUS_METADATA } from '../utils/caseManagementEngine';
 import { PWAInstallButton } from './PWAInstallButton';
 import { PrimaryDestination } from './MobileTopAppBar';
@@ -23,24 +17,18 @@ import { BrandCubeLogo } from './BrandCubeLogo';
 interface NavigationDrawerProps {
   isOpen: boolean;
   activeDestination: PrimaryDestination;
-  dashboardSubMode?: 'interactive_map' | 'cad_designer' | 'overview';
   activeCase: SavedInheritanceCase | null;
   savedCasesCount: number;
+  printLayoutsCount: number;
   currentPlotsCount: number;
   currentHalfPlotsCount: number;
   currentBoundaryAreaSqM?: number;
   currentAllPlotsAreaSqM?: number;
   currentHasMap: boolean;
-  currency: Currency;
   onClose: () => void;
   onSelectDestination: (destination: PrimaryDestination) => void;
-  onSelectDashboardSubMode?: (mode: 'interactive_map' | 'cad_designer' | 'overview') => void;
-  onChangeCurrency: (currency: Currency) => void;
   onOpenQuickCasesModal: () => void;
-  onOpenPresetsModal: () => void;
-  onOpenQuranicModal: () => void;
   onOpenBackupRestoreModal: () => void;
-  onOpenExportModal: () => void;
   onOpenWelcomeSplash?: () => void;
   isApkMobileMode?: boolean;
 }
@@ -48,51 +36,40 @@ interface NavigationDrawerProps {
 const PRIMARY_DESTINATIONS: {
   id: PrimaryDestination;
   label: string;
-  icon: typeof Map;
+  icon: typeof MapIcon;
 }[] = [
   {
-    id: 'dashboard',
-    label: 'Khariidad & Dayax-gacmeed',
-    icon: Map,
+    id: 'khariidad',
+    label: 'KHARIIDAD · GIS Workspace',
+    icon: MapIcon,
   },
   {
-    id: 'calculate',
-    label: 'Dhaxal Xisaabin',
-    icon: Calculator,
+    id: 'print_layout',
+    label: 'PRINT LAYOUT · Daabacaad',
+    icon: Printer,
   },
   {
-    id: 'cad_designer',
-    label: 'CAD Studio Design',
-    icon: Wrench,
-  },
-  {
-    id: 'list_data',
-    label: 'Xog, Kiisas & Settings',
-    icon: TableProperties,
+    id: 'kayd',
+    label: 'KAYD · Maktabadda Khariidadaha',
+    icon: Archive,
   },
 ];
 
 export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
   isOpen,
   activeDestination,
-  dashboardSubMode = 'interactive_map',
   activeCase,
   savedCasesCount,
+  printLayoutsCount,
   currentPlotsCount,
   currentHalfPlotsCount,
   currentBoundaryAreaSqM,
   currentAllPlotsAreaSqM,
   currentHasMap,
-  currency,
   onClose,
   onSelectDestination,
-  onSelectDashboardSubMode,
-  onChangeCurrency,
   onOpenQuickCasesModal,
-  onOpenPresetsModal,
-  onOpenQuranicModal,
   onOpenBackupRestoreModal,
-  onOpenExportModal,
   onOpenWelcomeSplash,
   isApkMobileMode = false,
 }) => {
@@ -116,9 +93,9 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
           <BrandCubeLogo size="md" />
           <div className="min-w-0">
             <div className="text-sm font-extrabold text-[#e8eef7] tracking-tight truncate">
-              Beerta &amp; Dhaxalka
+              Beerta &amp; Dhaxalka GIS
             </div>
-            <div className="text-xs text-[#a9b8d0] truncate">Maaraynta Beerta &amp; GIS</div>
+            <div className="text-xs text-[#a9b8d0] truncate">Khariidad · Print Layout · Kayd</div>
           </div>
         </button>
 
@@ -134,7 +111,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
         )}
       </div>
 
-      {/* Primary 4 Destinations */}
+      {/* ONLY 3 Primary Navigation Sections */}
       <nav className="p-4 space-y-1.5 flex-1 overflow-y-auto" aria-label="Qaybaha Waaweyn">
         {PRIMARY_DESTINATIONS.map((item) => {
           const Icon = item.icon;
@@ -156,21 +133,24 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                     isSelected ? 'text-[#22c55e]' : 'text-[#a9b8d0]'
                   }`}
                 />
-                <span className="text-sm font-bold truncate">{item.label}</span>
+                <span className="text-xs sm:text-sm font-bold truncate">{item.label}</span>
               </span>
 
-              {item.id === 'list_data' && (
+              {item.id === 'kayd' && (
                 <span className="font-mono-numbers tabular-nums text-xs font-bold text-[#a9b8d0]">
                   {savedCasesCount}
+                </span>
+              )}
+              {item.id === 'print_layout' && (
+                <span className="font-mono-numbers tabular-nums text-xs font-bold text-[#a9b8d0]">
+                  {printLayoutsCount}
                 </span>
               )}
             </button>
           );
         })}
 
-
-
-        {/* Fadhi & Active Case Status Callout with Unified Metrics (E10 & E11) */}
+        {/* Active Geographic Project Callout */}
         {activeCase && (
           <div className="mt-4 rounded-2xl bg-[#111b2e] border border-[#223250] p-3.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2 text-[11px] font-mono-numbers text-[#a9b8d0]">
@@ -202,10 +182,16 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
                 (currentBoundaryAreaSqM && currentBoundaryAreaSqM > 0)) && (
                 <div className="pt-1.5 border-t border-[#223250]/80 grid grid-cols-2 gap-1.5 text-[10px] font-mono-numbers tabular-nums text-[#a9b8d0]">
                   <div>
-                    Plots: <span className="text-[#e8eef7] font-bold">{(currentAllPlotsAreaSqM || 0).toLocaleString()} m²</span>
+                    Plots:{' '}
+                    <span className="text-[#e8eef7] font-bold">
+                      {(currentAllPlotsAreaSqM || 0).toLocaleString()} m²
+                    </span>
                   </div>
                   <div>
-                    Xuduud: <span className="text-[#e8eef7] font-bold">{(currentBoundaryAreaSqM || 0).toLocaleString()} m²</span>
+                    Xuduud:{' '}
+                    <span className="text-[#e8eef7] font-bold">
+                      {(currentBoundaryAreaSqM || 0).toLocaleString()} m²
+                    </span>
                   </div>
                 </div>
               )}
@@ -216,11 +202,11 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
         <div className="mt-3 rounded-2xl bg-[#111b2e]/80 border border-[#223250] p-3.5 flex items-start gap-2.5">
           <Info className="w-4 h-4 text-[#22c55e] shrink-0 mt-0.5" />
           <p className="text-xs text-[#a9b8d0] leading-relaxed">
-            Nashqadaynta beerta (GeoJSON/KML) iyo xisaabinta Faraa&apos;idka waa diyaar — Khad Leh (Dayax-gacmeed/OSM) iyo Bilaa Khad.
+            Maaree khariidadaha GIS, diyaari Print Layouts xirfad leh (PDF, PNG, JPG, SVG), kana kaydi maktabaddaada — Khad Leh &amp; Bilaa Khad.
           </p>
         </div>
 
-        {/* Fadhi & Kaydka Section */}
+        {/* Cloud & Project Quick Tools */}
         <div className="pt-3 border-t border-[#223250]/70 space-y-1">
           <button
             type="button"
@@ -244,77 +230,18 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
           >
             <span className="flex items-center gap-3 min-w-0">
               <FolderOpen className="w-4 h-4 text-[#94A3B8] shrink-0" />
-              <span className="truncate">Fur Kiis Kaydsan</span>
+              <span className="truncate">Beddel Mashruuca Furan</span>
             </span>
             <span className="font-mono-numbers text-xs text-[#94A3B8]">{savedCasesCount}</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenPresetsModal();
-              onClose();
-            }}
-            className="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#F8FAFC] hover:bg-[#0F1B2D] transition-colors cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="truncate">Tusaalooyin Diyaarsan</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenQuranicModal();
-              onClose();
-            }}
-            className="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#F8FAFC] hover:bg-[#0F1B2D] transition-colors cursor-pointer"
-          >
-            <BookOpen className="w-4 h-4 text-[#22C55E] shrink-0" />
-            <span className="truncate">Aayadaha Faraa&apos;idka</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onOpenExportModal();
-              onClose();
-            }}
-            className="w-full min-h-[44px] flex items-center gap-3 px-3.5 py-2 rounded-xl text-xs font-semibold text-[#F8FAFC] hover:bg-[#0F1B2D] transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4 text-[#22C55E] shrink-0" />
-            <span className="truncate">Soo saar &amp; PDF</span>
-          </button>
-
-          <div
-            className={`${
-              isApkMobileMode ? '' : 'md:hidden '
-            }px-3.5 pt-2 flex items-center justify-between gap-2`}
-          >
-            <label htmlFor="drawer-currency-select" className="text-xs text-[#94A3B8]">
-              Lacagta
-            </label>
-            <select
-              id="drawer-currency-select"
-              value={currency}
-              onChange={(e) => onChangeCurrency(e.target.value as Currency)}
-              className="min-h-[38px] bg-[#0F1B2D] border border-[#243449] rounded-xl px-2.5 py-1 text-xs font-semibold text-[#F8FAFC] focus:outline-none focus:border-[#22C55E]"
-            >
-              <option value="USD">USD ($)</option>
-              <option value="SOS">Sh.So</option>
-              <option value="SLSH">Sl.Sh</option>
-              <option value="EUR">EUR (€)</option>
-              <option value="SAR">SAR</option>
-              <option value="AED">AED</option>
-            </select>
-          </div>
         </div>
       </nav>
 
-      {/* Bottom Install & Sharia Reference */}
+      {/* Bottom Install */}
       <div className="p-4 border-t border-[#243449] space-y-2.5 bg-[#060D18]/60 pb-safe">
         <PWAInstallButton variant="sidebar" />
         <p className="text-[11px] text-center text-[#94A3B8]">
-          Suuradda An-Nisaa (11, 12, 176) · Khad Leh &amp; Bilaa Khad
+          GIS Khariidad · Print Layout · Kayd (Offline &amp; Online)
         </p>
       </div>
     </div>
@@ -322,14 +249,12 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
 
   return (
     <>
-      {/* Desktop Persistent Sidebar (lg+, disabled in APK Mobile Mode) */}
       {!isApkMobileMode && (
         <aside className="hidden lg:flex lg:flex-col lg:w-68 lg:shrink-0 border-r border-[#243449] sticky top-0 h-screen no-print">
           {renderDrawerContent(false)}
         </aside>
       )}
 
-      {/* Mobile Slide-Over Drawer (< lg or always active in APK Mobile Mode) */}
       {isOpen && (
         <div
           className={`${isApkMobileMode ? '' : 'lg:hidden '}fixed inset-0 z-50 flex no-print`}
@@ -349,3 +274,4 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
     </>
   );
 };
+

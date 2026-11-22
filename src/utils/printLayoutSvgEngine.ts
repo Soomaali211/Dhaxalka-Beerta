@@ -1,0 +1,1469 @@
+import { SavedInheritanceCase } from '../types/inheritance';
+import {
+  GeneratedBlock,
+  GeneratedPlot,
+  LandSubdivisionState,
+  Point2D,
+  SubdivisionComputationResult,
+} from '../types/landSubdivision';
+import {
+  GisStatKey,
+  ImageElement,
+  LayoutElement,
+  LegendElement,
+  LegendEntryConfig,
+  MapFrameElement,
+  MapFrameExtent,
+  MetadataElement,
+  NorthArrowElement,
+  PrintLayoutDocument,
+  ScaleBarElement,
+  ShapeElement,
+  StatsElement,
+  TableElement,
+  TextElement,
+} from '../types/printLayout';
+import { hydrateCaseSubdivisionSnapshot } from './caseManagementEngine';
+import { computeLandSubdivision } from './landSubdivisionEngine';
+import { buildMultiPagePdfBytes, dataUrlToUint8Array, PdfRasterPageInput } from './pdfBinaryWriter';
+import {
+  computeScaleBarMetrics,
+  getPageDimensionsMm,
+  syncLegendEntriesWithMap,
+} from './printLayoutStorage';
+import { computeUnifiedFarmMetrics } from './unifiedMetrics';
+
+export interface PrintLayoutRenderContext {
+  savedCases: SavedInheritanceCase[];
+  activeCaseId: string;
+  liveSubdivisionState: LandSubdivisionState;
+  liveSubdivisionResult: SubdivisionComputationResult | null;
+  tileDataUrlCache?: Record<string, string>;
+}
+
+export interface PageRenderOptions {
+  includeEditorGuides?: boolean;
+  /** Inline raw external tile URLs instead of only cached data URLs (safe for live browser preview; false for standalone SVG export) */
+  allowDirectTileUrls?: boolean;
+}
+
+export interface ResolvedProjectGisData {
+  savedCase: SavedInheritanceCase | null;
+  state: LandSubdivisionState;
+  result: SubdivisionComputationResult | null;
+}
+
+function escapeXml(str: string): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function wrapTextLines(text: string, maxCharsPerLine: number): string[] {
+  const clean = String(text ?? '');
+  if (!clean) return [''];
+  const paragraphs = clean.split(/\r?\n/);
+  const lines: string[] = [];
+  const limit = Math.max(4, Math.floor(maxCharsPerLine));
+  for (const para of paragraphs) {
+    const words = para.split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      lines.push('');
+      continue;
+    }
+    let current = words[0];
+    for (let i = 1; i < words.length; i++) {
+      if ((current + ' ' + words[i]).length <= limit) {
+        current += ' ' + words[i];
+      } else {
+        lines.push(current);
+        current = words[i];
+      }
+    }
+    lines.push(current);
+  }
+  return lines;
+}
+
+export function resolveProjectGisData(
+  projectId: string,
+  context: PrintLayoutRenderContext
+): ResolvedProjectGisData {
+  const targetId = projectId || context.activeCaseId;
+  const matchedCase = context.savedCases.find((c) => c.id === targetId) || null;
+  if (!targetId || targetId === context.activeCaseId) {
+    return {
+      savedCase: matchedCase,
+      state: context.liveSubdivisionState,
+      result: context.liveSubdivisionResult,
+    };
+  }
+
+  if (!matchedCase || !matchedCase.hasMapGeometry || !matchedCase.landSubdivisionSnapshot) {
+    return {
+      savedCase: matchedCase,
+      state: matchedCase?.landSubdivisionSnapshot
+        ? hydrateCaseSubdivisionSnapshot(matchedCase.landSubdivisionSnapshot, matchedCase.hasMapGeometry)
+        : context.liveSubdivisionState,
+      result: null,
+    };
+  }
+
+  const state = hydrateCaseSubdivisionSnapshot(
+    matchedCase.landSubdivisionSnapshot,
+    matchedCase.hasMapGeometry
+  );
+  const bItem = state.boundaryItems[state.selectedBoundaryIndex] || null;
+  const sCand =
+    state.selectedSampleIndex >= 0
+      ? state.sampleCandidates[state.selectedSampleIndex] || null
+      : null;
+
+  let result: SubdivisionComputationResult | null = null;
+  try {
+    result = computeLandSubdivision(
+      bItem,
+      sCand,
+      state.params,
+      state.prebuiltSubdivision,
+      state.specialAreaItems
+    );
+  } catch {
+    result = null;
+  }
+
+  return {
+    savedCase: matchedCase,
+    state,
+    result,
+  };
+}
+
+/* ============================================================================
+ * Web Mercator XYZ Tile Projection for Optional MapFrame Basemaps
+ * ============================================================================ */
+
+interface ProjectedBasemapTile {
+  url: string;
+  utmRing: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL in UTM
+}
+
+function lon2tileX(lon: number, zoom: number): number {
+  return Math.floor(((lon + 180) / 360) * Math.pow(2, zoom));
+}
+
+function lat2tileY(lat: number, zoom: number): number {
+  const rad = (Math.max(-85.05, Math.min(85.05, lat)) * Math.PI) / 180;
+  return Math.floor(
+    ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) *
+      Math.pow(2, zoom)
+  );
+}
+
+function tile2lon(x: number, z: number): number {
+  return (x / Math.pow(2, z)) * 360 - 180;
+}
+
+function tile2lat(y: number, z: number): number {
+  const n = Math.PI - (2 * Math.PI * y) / Math.pow(2, z);
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+
+function buildBasemapTileUrl(
+  basemap: MapFrameElement['basemap'],
+  z: number,
+  x: number,
+  y: number
+): string | null {
+  if (basemap === 'osm') {
+    return `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
+  }
+  if (basemap === 'satellite') {
+    return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+  }
+  if (basemap === 'google_satellite') {
+    return `https://mt1.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
+  }
+  if (basemap === 'terrain') {
+    return `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`;
+  }
+  return null;
+}
+
+export function computeBasemapTilesForMapFrame(
+  frame: MapFrameElement,
+  result: SubdivisionComputationResult | null,
+  extent: MapFrameExtent | null
+): ProjectedBasemapTile[] {
+  if (
+    !result ||
+    !extent ||
+    frame.basemap === 'none' ||
+    frame.basemap === 'offline_vector'
+  ) {
+    return [];
+  }
+
+  const cornersUtm: Point2D[] = [
+    [extent.minX, extent.minY],
+    [extent.maxX, extent.minY],
+    [extent.maxX, extent.maxY],
+    [extent.minX, extent.maxY],
+  ];
+  const cornersLonLat = cornersUtm.map((pt) => result.inv(pt));
+  const minLon = Math.min(...cornersLonLat.map((p) => p[0]));
+  const maxLon = Math.max(...cornersLonLat.map((p) => p[0]));
+  const minLat = Math.min(...cornersLonLat.map((p) => p[1]));
+  const maxLat = Math.max(...cornersLonLat.map((p) => p[1]));
+
+  const lonSpan = Math.max(1e-5, maxLon - minLon);
+  // Target ~3..5 tiles across frame width for crisp readable resolution
+  const approxTilesWidth = Math.max(2, Math.min(6, Math.round(frame.widthMm / 38)));
+  let zoom = Math.round(Math.log2((360 * approxTilesWidth) / lonSpan) - 8);
+  zoom = Math.max(10, Math.min(18, zoom));
+
+  // Reduce zoom if tile grid exceeds 24 tiles to preserve mobile memory
+  let x0 = lon2tileX(minLon, zoom);
+  let x1 = lon2tileX(maxLon, zoom);
+  let y0 = lat2tileY(maxLat, zoom);
+  let y1 = lat2tileY(minLat, zoom);
+  while ((x1 - x0 + 1) * (y1 - y0 + 1) > 25 && zoom > 8) {
+    zoom--;
+    x0 = lon2tileX(minLon, zoom);
+    x1 = lon2tileX(maxLon, zoom);
+    y0 = lat2tileY(maxLat, zoom);
+    y1 = lat2tileY(minLat, zoom);
+  }
+
+  const tiles: ProjectedBasemapTile[] = [];
+  const maxTileIdx = Math.pow(2, zoom) - 1;
+  for (let tx = Math.max(0, x0); tx <= Math.min(maxTileIdx, x1); tx++) {
+    for (let ty = Math.max(0, y0); ty <= Math.min(maxTileIdx, y1); ty++) {
+      const url = buildBasemapTileUrl(frame.basemap, zoom, tx, ty);
+      if (!url) continue;
+      const west = tile2lon(tx, zoom);
+      const east = tile2lon(tx + 1, zoom);
+      const north = tile2lat(ty, zoom);
+      const south = tile2lat(ty + 1, zoom);
+      tiles.push({
+        url,
+        utmRing: [
+          result.fwd([west, north]),
+          result.fwd([east, north]),
+          result.fwd([east, south]),
+          result.fwd([west, south]),
+        ],
+      });
+    }
+  }
+  return tiles;
+}
+
+async function fetchUrlAsDataUrl(url: string): Promise<string | null> {
+  if (typeof fetch !== 'function' || typeof FileReader === 'undefined') return null;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+    const res = await fetch(url, {
+      mode: 'cors',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (timer) clearTimeout(timer);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function preloadBasemapTilesForDocument(
+  doc: PrintLayoutDocument,
+  context: PrintLayoutRenderContext
+): Promise<Record<string, string>> {
+  const cache: Record<string, string> = { ...(context.tileDataUrlCache || {}) };
+  const urlsToFetch = new Set<string>();
+
+  doc.elements.forEach((el) => {
+    if (el.type !== 'map' || !el.visible) return;
+    if (el.basemap === 'none' || el.basemap === 'offline_vector') return;
+    const proj = resolveProjectGisData(el.projectId, context);
+    const extent = resolveMapExtent(el, proj.result);
+    const tiles = computeBasemapTilesForMapFrame(el, proj.result, extent);
+    tiles.forEach((t) => {
+      if (!cache[t.url]) urlsToFetch.add(t.url);
+    });
+  });
+
+  if (urlsToFetch.size === 0) return cache;
+  const entries = Array.from(urlsToFetch).slice(0, 32);
+  await Promise.all(
+    entries.map(async (url) => {
+      const dataUrl = await fetchUrlAsDataUrl(url);
+      if (dataUrl) cache[url] = dataUrl;
+    })
+  );
+  return cache;
+}
+
+/* ============================================================================
+ * Geometry & Element SVG Builders
+ * ============================================================================ */
+
+function resolveMapExtent(
+  frame: MapFrameElement,
+  result: SubdivisionComputationResult | null
+): MapFrameExtent | null {
+  if (frame.extent) return frame.extent;
+  if (!result) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  const visit = (pt: Point2D) => {
+    if (pt[0] < minX) minX = pt[0];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[0] > maxX) maxX = pt[0];
+    if (pt[1] > maxY) maxY = pt[1];
+  };
+  result.bring.forEach(visit);
+  result.blocks.forEach((b) => b.rect.forEach(visit));
+  result.plots.forEach((p) => p.rect.forEach(visit));
+  if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+
+  const spanX = (maxX - minX) * 1.08;
+  const spanY = (maxY - minY) * 1.08;
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const frameAspect = Math.max(0.1, frame.widthMm / Math.max(1, frame.heightMm));
+  const dataAspect = spanX / spanY;
+  const finalW = dataAspect > frameAspect ? spanX : spanY * frameAspect;
+  const finalH = dataAspect > frameAspect ? spanX / frameAspect : spanY;
+  return {
+    minX: cx - finalW / 2,
+    maxX: cx + finalW / 2,
+    minY: cy - finalH / 2,
+    maxY: cy + finalH / 2,
+  };
+}
+
+function buildPolygonPoints(
+  ring: Point2D[],
+  toMm: (utm: Point2D) => [number, number]
+): string {
+  return ring
+    .map((pt) => {
+      const [x, y] = toMm(pt);
+      return `${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(' ');
+}
+
+function buildPolylinePoints(
+  pts: Point2D[],
+  toMm: (utm: Point2D) => [number, number]
+): string {
+  return pts
+    .map((pt) => {
+      const [x, y] = toMm(pt);
+      return `${x.toFixed(2)},${y.toFixed(2)}`;
+    })
+    .join(' ');
+}
+
+function getLabelPosForRect(
+  ring: Point2D[],
+  placement: MapFrameElement['labels']['placement']
+): Point2D {
+  if (ring.length === 0) return [0, 0];
+  let cx = 0;
+  let cy = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  ring.forEach((pt) => {
+    cx += pt[0];
+    cy += pt[1];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[1] > maxY) maxY = pt[1];
+  });
+  cx /= ring.length;
+  cy /= ring.length;
+  if (placement === 'top') {
+    return [cx, cy + (maxY - cy) * 0.45];
+  }
+  if (placement === 'bottom') {
+    return [cx, cy - (cy - minY) * 0.45];
+  }
+  return [cx, cy];
+}
+
+function renderMapFrameSvg(
+  frame: MapFrameElement,
+  context: PrintLayoutRenderContext,
+  options: PageRenderOptions
+): string {
+  const proj = resolveProjectGisData(frame.projectId, context);
+  const { result, state, savedCase } = proj;
+  const extent = resolveMapExtent(frame, result);
+  const clipId = `clip_${frame.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const x = frame.xMm;
+  const y = frame.yMm;
+  const w = Math.max(10, frame.widthMm);
+  const h = Math.max(10, frame.heightMm);
+
+  const bgFill = frame.backgroundColor || '#FFFFFF';
+  const borderCol = frame.borderColor || '#0F172A';
+  const borderW = frame.borderWidthMm ?? 0.35;
+
+  const rotWrapStart = frame.rotationDeg
+    ? `<g opacity="${frame.opacity ?? 1}" transform="rotate(${frame.rotationDeg} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">`
+    : `<g opacity="${frame.opacity ?? 1}">`;
+  const rotWrapEnd = `</g>`;
+
+  if (!result || !extent) {
+    return `${rotWrapStart}
+      <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(bgFill)}" stroke="${escapeXml(borderCol)}" stroke-width="${borderW}" />
+      <text x="${(x + w / 2).toFixed(2)}" y="${(y + h / 2 - 2).toFixed(2)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="3.6" font-weight="700" fill="#64748B">Khariidad lama xidhin</text>
+      <text x="${(x + w / 2).toFixed(2)}" y="${(y + h / 2 + 4).toFixed(2)}" text-anchor="middle" font-family="Plus Jakarta Sans, sans-serif" font-size="2.7" fill="#94A3B8">${escapeXml(savedCase?.caseName || 'Mashruuc Bilaa Khariidad')}</text>
+    ${rotWrapEnd}`;
+  }
+
+  const spanX = Math.max(1, extent.maxX - extent.minX);
+  const spanY = Math.max(1, extent.maxY - extent.minY);
+  const scaleX = w / spanX;
+  const scaleY = h / spanY;
+  const scale = Math.min(scaleX, scaleY);
+  const offX = x + (w - spanX * scale) / 2;
+  const offY = y + (h - spanY * scale) / 2;
+
+  const toMm = (utm: Point2D): [number, number] => [
+    offX + (utm[0] - extent.minX) * scale,
+    offY + (extent.maxY - utm[1]) * scale,
+  ];
+
+  const parts: string[] = [];
+  parts.push(
+    `<defs><clipPath id="${clipId}"><rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}"/></clipPath></defs>`
+  );
+  parts.push(
+    `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="${escapeXml(bgFill)}"/>`
+  );
+
+  // Inner clipped map world
+  const mapRotAttr = frame.mapRotationDeg
+    ? ` transform="rotate(${frame.mapRotationDeg} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})"`
+    : '';
+  parts.push(`<g clip-path="url(#${clipId})"><g${mapRotAttr}>`);
+
+  // 1. Optional Basemap (NEVER renders satellite imagery when basemap === 'none')
+  if (frame.basemap === 'offline_vector') {
+    const patId = `vecgrid_${frame.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+    parts.push(
+      `<defs><pattern id="${patId}" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M 8 0 L 0 0 0 8" fill="none" stroke="#E2E8F0" stroke-width="0.18"/></pattern></defs>` +
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#F8FAFC"/>` +
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="url(#${patId})"/>`
+    );
+  } else if (frame.basemap !== 'none') {
+    const tiles = computeBasemapTilesForMapFrame(frame, result, extent);
+    for (const tile of tiles) {
+      const cached = context.tileDataUrlCache?.[tile.url];
+      const href = cached || (options.allowDirectTileUrls ? tile.url : null);
+      if (!href) continue;
+      const [tlx, tly] = toMm(tile.utmRing[0]);
+      const [brx, bry] = toMm(tile.utmRing[2]);
+      const tw = Math.max(0.1, brx - tlx);
+      const th = Math.max(0.1, bry - tly);
+      parts.push(
+        `<image href="${escapeXml(href)}" x="${tlx.toFixed(2)}" y="${tly.toFixed(2)}" width="${tw.toFixed(2)}" height="${th.toFixed(2)}" preserveAspectRatio="none"/>`
+      );
+    }
+  }
+
+  // 2. Optional metric coordinate grid inside map frame
+  if (frame.showMapGrid) {
+    const interval = Math.max(20, frame.gridIntervalM || 100);
+    const startX = Math.ceil(extent.minX / interval) * interval;
+    const startY = Math.ceil(extent.minY / interval) * interval;
+    for (let gx = startX; gx <= extent.maxX; gx += interval) {
+      const [sx] = toMm([gx, extent.minY]);
+      parts.push(
+        `<line x1="${sx.toFixed(2)}" y1="${y.toFixed(2)}" x2="${sx.toFixed(2)}" y2="${(y + h).toFixed(2)}" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="0.15" stroke-dasharray="1.2 1.2"/>`
+      );
+    }
+    for (let gy = startY; gy <= extent.maxY; gy += interval) {
+      const [, sy] = toMm([extent.minX, gy]);
+      parts.push(
+        `<line x1="${x.toFixed(2)}" y1="${sy.toFixed(2)}" x2="${(x + w).toFixed(2)}" y2="${sy.toFixed(2)}" stroke="#94A3B8" stroke-opacity="0.45" stroke-width="0.15" stroke-dasharray="1.2 1.2"/>`
+      );
+    }
+  }
+
+  // 3. Sorted Layers inside Map Frame
+  const sortedLayers = [...frame.layers]
+    .filter((l) => l.visible)
+    .sort((a, b) => a.order - b.order);
+
+  const layerById = Object.fromEntries(sortedLayers.map((l) => [l.id, l]));
+
+  for (const layer of sortedLayers) {
+    const op = layer.opacity ?? 1;
+    if (layer.id === 'boundaries' && result.bring.length >= 3) {
+      parts.push(
+        `<polygon points="${buildPolygonPoints(result.bring, toMm)}" fill="${escapeXml(layer.fillColor || 'none')}" fill-opacity="${op}" stroke="${escapeXml(layer.strokeColor || '#E31A1C')}" stroke-width="${layer.strokeWidth ?? 0.65}" stroke-opacity="${op}"/>`
+      );
+    } else if (layer.id === 'roads') {
+      parts.push(`<g opacity="${op}">`);
+      // Render uploaded road polylines
+      (state.roadItems || []).forEach((rd) => {
+        if (rd.coords.length >= 2) {
+          const utmLine = rd.coords.map((pt) => result.fwd(pt));
+          parts.push(
+            `<polyline points="${buildPolylinePoints(utmLine, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.4, (layer.strokeWidth ?? 0.35) * 1.8)}" stroke-linecap="round" stroke-linejoin="round"/>`
+          );
+        }
+      });
+      // Render road corridors between adjacent block rows/columns & highlight special roads
+      if (result.blocks.length > 0 && !result.isPrebuiltGeometry) {
+        const blocks = result.blocks;
+        const uDir = result.u;
+        const vDir = result.v;
+        const byCol = new Map<number, GeneratedBlock[]>();
+        const byRow = new Map<number, GeneratedBlock[]>();
+        blocks.forEach((b) => {
+          if (!byCol.has(b.ci)) byCol.set(b.ci, []);
+          byCol.get(b.ci)!.push(b);
+          if (!byRow.has(b.rj)) byRow.set(b.rj, []);
+          byRow.get(b.rj)!.push(b);
+        });
+        const spRoads = state.specialRoads || state.params?.specialRoads || [];
+        byCol.forEach((colBlocks, ci) => {
+          const nextCol = byCol.get(ci + 1);
+          if (!nextCol || nextCol.length === 0 || colBlocks.length === 0) return;
+          const absIdx = Math.abs(ci);
+          const special = spRoads.find((sr) => sr.axis === 'column' && sr.index === absIdx);
+          const refA = colBlocks[0].centerUtm;
+          const refB = nextCol[0].centerUtm;
+          const mid: Point2D = [(refA[0] + refB[0]) / 2, (refA[1] + refB[1]) / 2];
+          const minV = -250;
+          const maxV = 250;
+          const p1: Point2D = [mid[0] + vDir[0] * minV, mid[1] + vDir[1] * minV];
+          const p2: Point2D = [mid[0] + vDir[0] * maxV, mid[1] + vDir[1] * maxV];
+          const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
+          const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rU) * scale));
+          parts.push(
+            `<line x1="${toMm(p1)[0].toFixed(2)}" y1="${toMm(p1)[1].toFixed(2)}" x2="${toMm(p2)[0].toFixed(2)}" y2="${toMm(p2)[1].toFixed(2)}" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+          );
+        });
+        byRow.forEach((rowBlocks, rj) => {
+          const nextRow = byRow.get(rj + 1);
+          if (!nextRow || nextRow.length === 0 || rowBlocks.length === 0) return;
+          const absIdx = Math.abs(rj);
+          const special = spRoads.find((sr) => sr.axis === 'row' && sr.index === absIdx);
+          const refA = rowBlocks[0].centerUtm;
+          const refB = nextRow[0].centerUtm;
+          const mid: Point2D = [(refA[0] + refB[0]) / 2, (refA[1] + refB[1]) / 2];
+          const p1: Point2D = [mid[0] - uDir[0] * 250, mid[1] - uDir[1] * 250];
+          const p2: Point2D = [mid[0] + uDir[0] * 250, mid[1] + uDir[1] * 250];
+          const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
+          const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rV) * scale));
+          parts.push(
+            `<line x1="${toMm(p1)[0].toFixed(2)}" y1="${toMm(p1)[1].toFixed(2)}" x2="${toMm(p2)[0].toFixed(2)}" y2="${toMm(p2)[1].toFixed(2)}" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+          );
+        });
+      }
+      parts.push(`</g>`);
+    } else if (layer.id === 'blocks') {
+      parts.push(`<g opacity="${op}">`);
+      result.blocks.forEach((blk) => {
+        if (blk.id === '__IMPORTED_PLOTS__' || blk.rect.length < 3) return;
+        const isExcl = Boolean(state.blockMetadata?.[blk.id]?.isExcludedFromDivision);
+        const fillCol =
+          isExcl && state.blockMetadata?.[blk.id]?.excludedColorHex
+            ? state.blockMetadata[blk.id].excludedColorHex!
+            : layer.fillColor || '#DCFCE7';
+        parts.push(
+          `<polygon points="${buildPolygonPoints(blk.rect, toMm)}" fill="${escapeXml(fillCol)}" fill-opacity="0.35" stroke="${escapeXml(layer.strokeColor || '#0F172A')}" stroke-width="${layer.strokeWidth ?? 0.45}"/>`
+        );
+      });
+      parts.push(`</g>`);
+    } else if (layer.id === 'plots') {
+      const plotsToDraw: GeneratedPlot[] =
+        result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
+          ? result.allEvaluatedPlots
+          : result.plots;
+      parts.push(`<g opacity="${op}">`);
+      plotsToDraw.forEach((p) => {
+        if (p.rect.length < 3) return;
+        const meta = state.plotMetadata?.[p.id];
+        if (meta?.isExcludedFromDivision) return; // drawn in special_plots layer
+        const isHalf = !p.full && (p.htmlStatus === 'partial' || p.halfPlotValidation?.validationStatus === 'half_plot_valid');
+        const fill = isHalf ? '#FEF08A' : layer.fillColor || '#FFFFFF';
+        const stroke = isHalf ? '#CA8A04' : layer.strokeColor || '#1E293B';
+        parts.push(
+          `<polygon points="${buildPolygonPoints(p.rect, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.72" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.25}"/>`
+        );
+      });
+      // Valid counted HTML half-plots
+      (result.htmlHalvesCounted || []).forEach((hp) => {
+        if (hp.rect.length < 3) return;
+        parts.push(
+          `<polygon points="${buildPolygonPoints(hp.rect, toMm)}" fill="#FDE047" fill-opacity="0.55" stroke="#A16207" stroke-width="0.22" stroke-dasharray="0.6 0.4"/>`
+        );
+      });
+      parts.push(`</g>`);
+    } else if (layer.id === 'special_plots') {
+      const plotsToDraw =
+        result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
+          ? result.allEvaluatedPlots
+          : result.plots;
+      parts.push(`<g opacity="${op}">`);
+      plotsToDraw.forEach((p) => {
+        const meta = state.plotMetadata?.[p.id];
+        const blockMeta = state.blockMetadata?.[p.block];
+        if (!meta?.isExcludedFromDivision && !blockMeta?.isExcludedFromDivision && !p.specialAreaName) {
+          return;
+        }
+        const fill =
+          meta?.excludedColorHex ||
+          blockMeta?.excludedColorHex ||
+          layer.fillColor ||
+          '#C4B5FD';
+        parts.push(
+          `<polygon points="${buildPolygonPoints(p.rect, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.82" stroke="${escapeXml(layer.strokeColor || '#7C3AED')}" stroke-width="${layer.strokeWidth ?? 0.35}"/>`
+        );
+      });
+      (result.specialAreas || []).forEach((sa) => {
+        if (sa.ring.length < 3) return;
+        parts.push(
+          `<polygon points="${buildPolygonPoints(sa.ring, toMm)}" fill="none" stroke="#7C3AED" stroke-width="0.5" stroke-dasharray="1.5 0.8"/>`
+        );
+      });
+      parts.push(`</g>`);
+    } else if (layer.id === 'wadis') {
+      parts.push(`<g opacity="${op}">`);
+      const wadiLines: Point2D[][] = [];
+      (state.wadiItems || []).forEach((wItem) => {
+        if (wItem.coords.length >= 2) {
+          wadiLines.push(wItem.coords.map((pt) => result.fwd(pt)));
+        }
+      });
+      if (wadiLines.length === 0 && state.prebuiltSubdivision?.wadiLinesLonLat) {
+        state.prebuiltSubdivision.wadiLinesLonLat.forEach((wl) => {
+          if (wl.coords.length >= 2) wadiLines.push(wl.coords.map((pt) => result.fwd(pt)));
+        });
+      }
+      wadiLines.forEach((line) => {
+        parts.push(
+          `<polyline points="${buildPolylinePoints(line, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#0284C7')}" stroke-width="${layer.strokeWidth ?? 0.6}" stroke-linecap="round" stroke-linejoin="round"/>`
+        );
+      });
+      parts.push(`</g>`);
+    } else if (layer.id === 'extra_layers') {
+      parts.push(`<g opacity="${op}">`);
+      (state.extraOverlayLayers || []).forEach((extra) => {
+        const col = extra.colorHex || layer.strokeColor || '#F59E0B';
+        extra.polygonsLonLat.forEach((poly) => {
+          const utm = poly.ring.map((pt) => result.fwd(pt));
+          parts.push(
+            `<polygon points="${buildPolygonPoints(utm, toMm)}" fill="${escapeXml(col)}" fill-opacity="0.28" stroke="${escapeXml(col)}" stroke-width="0.3"/>`
+          );
+        });
+        extra.linesLonLat.forEach((ln) => {
+          const utm = ln.coords.map((pt) => result.fwd(pt));
+          parts.push(
+            `<polyline points="${buildPolylinePoints(utm, toMm)}" fill="none" stroke="${escapeXml(col)}" stroke-width="0.4"/>`
+          );
+        });
+        extra.pointsLonLat.forEach((pt) => {
+          const [px, py] = toMm(result.fwd(pt.coord));
+          parts.push(`<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="0.9" fill="${escapeXml(col)}"/>`);
+        });
+      });
+      parts.push(`</g>`);
+    }
+  }
+
+  // 4. Vector Map Labels (Block IDs, Plot IDs, Other Labels)
+  const lbl = frame.labels;
+  const anchor =
+    lbl.textAlign === 'left' ? 'start' : lbl.textAlign === 'right' ? 'end' : 'middle';
+  const blockFontMm = Math.max(1.2, (lbl.blockFontSizePx || 8) * 0.32);
+  const plotFontMm = Math.max(0.8, (lbl.plotFontSizePx || 5.5) * 0.25);
+
+  if (lbl.showBlockIds && layerById['blocks']) {
+    result.blocks.forEach((blk) => {
+      if (blk.id === '__IMPORTED_PLOTS__' || blk.rect.length < 3) return;
+      const posUtm =
+        lbl.placement === 'centroid'
+          ? blk.centerUtm
+          : getLabelPosForRect(blk.rect, lbl.placement);
+      const [lx, ly] = toMm(posUtm);
+      parts.push(
+        `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${blockFontMm.toFixed(2)}" font-weight="800" fill="${escapeXml(lbl.textColor)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.45" paint-order="stroke">${escapeXml(blk.id)}</text>`
+      );
+    });
+  }
+
+  if (lbl.showPlotIds && layerById['plots']) {
+    const plotsToLabel =
+      result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
+        ? result.allEvaluatedPlots
+        : result.plots;
+    plotsToLabel.forEach((p) => {
+      if (p.rect.length < 3) return;
+      const posUtm =
+        lbl.placement === 'centroid'
+          ? p.centerUtm
+          : getLabelPosForRect(p.rect, lbl.placement);
+      const [lx, ly] = toMm(posUtm);
+      const shortPlotLabel = p.no ? `P${p.no}` : p.id;
+      parts.push(
+        `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${plotFontMm.toFixed(2)}" font-weight="600" fill="${escapeXml(lbl.textColor)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.28" paint-order="stroke">${escapeXml(shortPlotLabel)}</text>`
+      );
+    });
+  }
+
+  if (lbl.showOtherLabels) {
+    (result.specialAreas || []).forEach((sa) => {
+      if (sa.ring.length < 3) return;
+      const posUtm = getLabelPosForRect(sa.ring, lbl.placement);
+      const [lx, ly] = toMm(posUtm);
+      parts.push(
+        `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${blockFontMm.toFixed(2)}" font-weight="700" fill="#6D28D9" stroke="#FFFFFF" stroke-width="0.4" paint-order="stroke">${escapeXml(sa.name)}</text>`
+      );
+    });
+  }
+
+  parts.push(`</g></g>`);
+
+  // Frame border
+  if (borderW > 0 && borderCol !== 'transparent') {
+    parts.push(
+      `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" fill="none" stroke="${escapeXml(borderCol)}" stroke-width="${borderW}"/>`
+    );
+  }
+
+  // Optional Neatline Coordinate Ticks (UTM or WGS84)
+  if (frame.showNeatlineCoords) {
+    const xTicks = 3;
+    const yTicks = 3;
+    for (let i = 0; i <= xTicks; i++) {
+      const frac = (i + 0.5) / (xTicks + 1);
+      const ux = extent.minX + spanX * frac;
+      const tx = x + w * frac;
+      const label =
+        frame.coordFormat === 'wgs84'
+          ? `${result.inv([ux, extent.minY])[0].toFixed(4)}°E`
+          : `${Math.round(ux)}E`;
+      parts.push(
+        `<line x1="${tx.toFixed(2)}" y1="${y.toFixed(2)}" x2="${tx.toFixed(2)}" y2="${(y - 1.5).toFixed(2)}" stroke="#0F172A" stroke-width="0.25"/>` +
+          `<text x="${tx.toFixed(2)}" y="${(y - 2.3).toFixed(2)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="2.1" fill="#334155">${label}</text>` +
+          `<line x1="${tx.toFixed(2)}" y1="${(y + h).toFixed(2)}" x2="${tx.toFixed(2)}" y2="${(y + h + 1.5).toFixed(2)}" stroke="#0F172A" stroke-width="0.25"/>` +
+          `<text x="${tx.toFixed(2)}" y="${(y + h + 3.8).toFixed(2)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="2.1" fill="#334155">${label}</text>`
+      );
+    }
+    for (let j = 0; j <= yTicks; j++) {
+      const frac = (j + 0.5) / (yTicks + 1);
+      const uy = extent.maxY - spanY * frac;
+      const ty = y + h * frac;
+      const label =
+        frame.coordFormat === 'wgs84'
+          ? `${result.inv([extent.minX, uy])[1].toFixed(4)}°N`
+          : `${Math.round(uy)}N`;
+      parts.push(
+        `<line x1="${x.toFixed(2)}" y1="${ty.toFixed(2)}" x2="${(x - 1.5).toFixed(2)}" y2="${ty.toFixed(2)}" stroke="#0F172A" stroke-width="0.25"/>` +
+          `<text x="${(x - 2.2).toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="end" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="2.0" fill="#334155">${label}</text>`
+      );
+    }
+  }
+
+  return `${rotWrapStart}${parts.join('')}${rotWrapEnd}`;
+}
+
+function renderLegendSvg(
+  el: LegendElement,
+  allPageElements: LayoutElement[],
+  context: PrintLayoutRenderContext
+): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(20, el.widthMm);
+  const h = Math.max(18, el.heightMm);
+
+  const linkedMap =
+    (el.linkedMapFrameId
+      ? (allPageElements.find((e) => e.id === el.linkedMapFrameId && e.type === 'map') as MapFrameElement | undefined)
+      : (allPageElements.find((e) => e.type === 'map') as MapFrameElement | undefined)) || null;
+
+  let entries: LegendEntryConfig[] = el.entries;
+  if (el.autoSyncWithMap && linkedMap) {
+    entries = syncLegendEntriesWithMap(linkedMap, el.entries);
+  }
+  const visibleEntries = entries.filter((e) => e.visible);
+
+  // Compute live feature counts if linkedMap & showCounts
+  const countsMap: Record<string, number> = {};
+  if (el.showCounts && linkedMap) {
+    const proj = resolveProjectGisData(linkedMap.projectId, context);
+    if (proj.result) {
+      countsMap.boundaries = proj.result.bring.length >= 3 ? 1 : 0;
+      countsMap.blocks = proj.result.blocks.filter((b) => b.id !== '__IMPORTED_PLOTS__').length;
+      countsMap.plots = proj.result.plots.length;
+      countsMap.wadis = (proj.state.wadiItems?.length || 0) + (proj.state.prebuiltSubdivision?.wadiLinesLonLat?.length || 0);
+      countsMap.roads = (proj.state.roadItems?.length || 0) + (proj.state.specialRoads?.length || 0);
+      countsMap.special_plots = Object.values(proj.state.plotMetadata || {}).filter((m) => m.isExcludedFromDivision).length;
+      countsMap.extra_layers = proj.state.extraOverlayLayers?.length || 0;
+    }
+  }
+
+  const titleMm = Math.max(2.2, (el.titleFontSizePt || 10) * 0.3527);
+  const itemMm = Math.max(1.8, (el.itemFontSizePt || 8) * 0.3527);
+  const cols = el.columns === 2 ? 2 : 1;
+  const pad = 2.8;
+  const innerW = w - pad * 2;
+  const colW = innerW / cols;
+
+  const lines: string[] = [];
+  lines.push(
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor || '#FFFFFF')}" stroke="${escapeXml(el.borderColor || '#0F172A')}" stroke-width="${el.borderWidthMm ?? 0.35}" rx="0.8"/>`
+  );
+  lines.push(
+    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + titleMm * 0.85).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${titleMm.toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(el.title || 'Fure')}</text>`
+  );
+  lines.push(
+    `<line x1="${(x + pad).toFixed(2)}" y1="${(y + pad + titleMm + 1.4).toFixed(2)}" x2="${(x + w - pad).toFixed(2)}" y2="${(y + pad + titleMm + 1.4).toFixed(2)}" stroke="#CBD5E1" stroke-width="0.2"/>`
+  );
+
+  const startY = y + pad + titleMm + 3.2;
+  const rowH = Math.max(4.4, itemMm + 2.1);
+
+  visibleEntries.forEach((item, idx) => {
+    const colIdx = idx % cols;
+    const rowIdx = Math.floor(idx / cols);
+    const ix = x + pad + colIdx * colW;
+    const iy = startY + rowIdx * rowH;
+    if (iy + 3 > y + h - 1) return;
+
+    // Swatch symbol
+    if (item.symbolType === 'line') {
+      lines.push(
+        `<line x1="${ix.toFixed(2)}" y1="${(iy + 1.5).toFixed(2)}" x2="${(ix + 5.2).toFixed(2)}" y2="${(iy + 1.5).toFixed(2)}" stroke="${escapeXml(item.strokeColor || item.color)}" stroke-width="0.8" stroke-linecap="round"/>`
+      );
+    } else if (item.symbolType === 'point') {
+      lines.push(
+        `<circle cx="${(ix + 2.6).toFixed(2)}" cy="${(iy + 1.5).toFixed(2)}" r="1.4" fill="${escapeXml(item.color)}" stroke="${escapeXml(item.strokeColor)}" stroke-width="0.25"/>`
+      );
+    } else {
+      lines.push(
+        `<rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="5.2" height="3.2" fill="${escapeXml(item.color)}" stroke="${escapeXml(item.strokeColor)}" stroke-width="0.28" rx="0.3"/>`
+      );
+    }
+
+    const cnt = el.showCounts ? (item.count ?? countsMap[item.layerKey]) : undefined;
+    const lblText = cnt !== undefined && cnt > 0 ? `${item.label} (${cnt})` : item.label;
+    lines.push(
+      `<text x="${(ix + 6.8).toFixed(2)}" y="${(iy + 2.2).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${itemMm.toFixed(2)}" font-weight="600" fill="${escapeXml(el.textColor)}">${escapeXml(lblText)}</text>`
+    );
+  });
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">${lines.join('')}</g>`;
+}
+
+function renderNorthArrowSvg(
+  el: NorthArrowElement,
+  allPageElements: LayoutElement[]
+): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(8, el.widthMm);
+  const h = Math.max(10, el.heightMm);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+
+  const linkedMap = el.linkedMapFrameId
+    ? (allPageElements.find((e) => e.id === el.linkedMapFrameId && e.type === 'map') as MapFrameElement | undefined)
+    : null;
+  const rot = (el.rotationDeg || 0) + (linkedMap?.mapRotationDeg || 0);
+  const col = el.color || '#0F172A';
+  const sec = el.secondaryColor || '#FFFFFF';
+
+  const body: string[] = [];
+  if (el.backgroundColor && el.backgroundColor !== 'transparent') {
+    body.push(
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor)}" stroke="${escapeXml(el.borderColor || 'transparent')}" stroke-width="${el.borderWidthMm || 0}" rx="1"/>`
+    );
+  }
+
+  const labelY = y + h * 0.22;
+  const topY = y + h * 0.3;
+  const botY = y + h * 0.9;
+  const midY = y + h * 0.72;
+  const halfW = w * 0.28;
+
+  body.push(
+    `<text x="${cx.toFixed(2)}" y="${labelY.toFixed(2)}" text-anchor="middle" dominant-baseline="central" font-family="Plus Jakarta Sans, sans-serif" font-size="${(h * 0.22).toFixed(2)}" font-weight="900" fill="${escapeXml(col)}">N</text>`
+  );
+
+  if (el.style === 'minimal') {
+    body.push(
+      `<line x1="${cx.toFixed(2)}" y1="${topY.toFixed(2)}" x2="${cx.toFixed(2)}" y2="${botY.toFixed(2)}" stroke="${escapeXml(col)}" stroke-width="0.65" stroke-linecap="round"/>` +
+        `<polyline points="${(cx - halfW * 0.7).toFixed(2)},${(topY + h * 0.16).toFixed(2)} ${cx.toFixed(2)},${topY.toFixed(2)} ${(cx + halfW * 0.7).toFixed(2)},${(topY + h * 0.16).toFixed(2)}" fill="none" stroke="${escapeXml(col)}" stroke-width="0.65" stroke-linecap="round" stroke-linejoin="round"/>`
+    );
+  } else if (el.style === 'compass') {
+    const r = Math.min(w, h) * 0.32;
+    const ccy = y + h * 0.62;
+    body.push(
+      `<circle cx="${cx.toFixed(2)}" cy="${ccy.toFixed(2)}" r="${r.toFixed(2)}" fill="${escapeXml(sec)}" stroke="${escapeXml(col)}" stroke-width="0.45"/>` +
+        `<polygon points="${cx.toFixed(2)},${(ccy - r).toFixed(2)} ${(cx + r * 0.28).toFixed(2)},${ccy.toFixed(2)} ${cx.toFixed(2)},${ccy.toFixed(2)}" fill="${escapeXml(col)}"/>` +
+        `<polygon points="${cx.toFixed(2)},${(ccy - r).toFixed(2)} ${(cx - r * 0.28).toFixed(2)},${ccy.toFixed(2)} ${cx.toFixed(2)},${ccy.toFixed(2)}" fill="${escapeXml(sec)}" stroke="${escapeXml(col)}" stroke-width="0.28"/>` +
+        `<polygon points="${cx.toFixed(2)},${(ccy + r).toFixed(2)} ${(cx + r * 0.22).toFixed(2)},${ccy.toFixed(2)} ${(cx - r * 0.22).toFixed(2)},${ccy.toFixed(2)}" fill="none" stroke="${escapeXml(col)}" stroke-width="0.28"/>`
+    );
+  } else if (el.style === 'modern') {
+    body.push(
+      `<polygon points="${cx.toFixed(2)},${topY.toFixed(2)} ${(cx + halfW).toFixed(2)},${botY.toFixed(2)} ${cx.toFixed(2)},${midY.toFixed(2)} ${(cx - halfW).toFixed(2)},${botY.toFixed(2)}" fill="${escapeXml(col)}"/>`
+    );
+  } else {
+    // classic split black/white needle
+    body.push(
+      `<polygon points="${cx.toFixed(2)},${topY.toFixed(2)} ${cx.toFixed(2)},${midY.toFixed(2)} ${(cx - halfW).toFixed(2)},${botY.toFixed(2)}" fill="${escapeXml(col)}" stroke="${escapeXml(col)}" stroke-width="0.3"/>` +
+        `<polygon points="${cx.toFixed(2)},${topY.toFixed(2)} ${(cx + halfW).toFixed(2)},${botY.toFixed(2)} ${cx.toFixed(2)},${midY.toFixed(2)}" fill="${escapeXml(sec)}" stroke="${escapeXml(col)}" stroke-width="0.3"/>`
+    );
+  }
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${rot.toFixed(2)} ${cx.toFixed(2)} ${cy.toFixed(2)})">${body.join('')}</g>`;
+}
+
+function renderScaleBarSvg(
+  el: ScaleBarElement,
+  allPageElements: LayoutElement[]
+): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(20, el.widthMm);
+  const h = Math.max(8, el.heightMm);
+
+  const linkedMap =
+    (el.linkedMapFrameId
+      ? (allPageElements.find((e) => e.id === el.linkedMapFrameId && e.type === 'map') as MapFrameElement | undefined)
+      : (allPageElements.find((e) => e.type === 'map') as MapFrameElement | undefined)) || null;
+
+  const metrics = computeScaleBarMetrics(el, linkedMap);
+  const padX = (w - metrics.totalWidthMm) / 2;
+  const barX = x + Math.max(3, padX);
+  const barY = y + h * 0.42;
+  const barH = 2.4;
+  const fontMm = Math.max(1.8, (el.fontSizePt || 7.5) * 0.3527);
+  const col = el.color || '#0F172A';
+
+  const parts: string[] = [];
+  if (el.backgroundColor && el.backgroundColor !== 'transparent') {
+    parts.push(
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor)}" stroke="${escapeXml(el.borderColor || 'transparent')}" stroke-width="${el.borderWidthMm ?? 0}" rx="0.6"/>`
+    );
+  }
+
+  if (el.showRatioLabel) {
+    parts.push(
+      `<text x="${(x + w / 2).toFixed(2)}" y="${(y + 2.8).toFixed(2)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(col)}">Miisaanka 1:${metrics.scaleDenominator.toLocaleString()}</text>`
+    );
+  }
+
+  if (el.barStyle === 'line_ticks') {
+    parts.push(
+      `<line x1="${barX.toFixed(2)}" y1="${(barY + barH).toFixed(2)}" x2="${(barX + metrics.totalWidthMm).toFixed(2)}" y2="${(barY + barH).toFixed(2)}" stroke="${escapeXml(col)}" stroke-width="0.45"/>`
+    );
+    for (let i = 0; i <= metrics.segmentCount; i++) {
+      const tx = barX + i * metrics.segmentWidthMm;
+      parts.push(
+        `<line x1="${tx.toFixed(2)}" y1="${barY.toFixed(2)}" x2="${tx.toFixed(2)}" y2="${(barY + barH).toFixed(2)}" stroke="${escapeXml(col)}" stroke-width="0.4"/>`
+      );
+    }
+  } else if (el.barStyle === 'double') {
+    for (let i = 0; i < metrics.segmentCount; i++) {
+      const sx = barX + i * metrics.segmentWidthMm;
+      const topDark = i % 2 === 0;
+      parts.push(
+        `<rect x="${sx.toFixed(2)}" y="${barY.toFixed(2)}" width="${metrics.segmentWidthMm.toFixed(2)}" height="${(barH / 2).toFixed(2)}" fill="${topDark ? escapeXml(col) : '#FFFFFF'}" stroke="${escapeXml(col)}" stroke-width="0.22"/>` +
+          `<rect x="${sx.toFixed(2)}" y="${(barY + barH / 2).toFixed(2)}" width="${metrics.segmentWidthMm.toFixed(2)}" height="${(barH / 2).toFixed(2)}" fill="${topDark ? '#FFFFFF' : escapeXml(col)}" stroke="${escapeXml(col)}" stroke-width="0.22"/>`
+      );
+    }
+  } else {
+    for (let i = 0; i < metrics.segmentCount; i++) {
+      const sx = barX + i * metrics.segmentWidthMm;
+      parts.push(
+        `<rect x="${sx.toFixed(2)}" y="${barY.toFixed(2)}" width="${metrics.segmentWidthMm.toFixed(2)}" height="${barH.toFixed(2)}" fill="${i % 2 === 0 ? escapeXml(col) : '#FFFFFF'}" stroke="${escapeXml(col)}" stroke-width="0.25"/>`
+      );
+    }
+  }
+
+  for (let i = 0; i <= metrics.segmentCount; i++) {
+    const tx = barX + i * metrics.segmentWidthMm;
+    parts.push(
+      `<text x="${tx.toFixed(2)}" y="${(barY + barH + fontMm + 0.8).toFixed(2)}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="${(fontMm * 0.92).toFixed(2)}" font-weight="600" fill="${escapeXml(col)}">${escapeXml(metrics.labels[i] || '')}</text>`
+    );
+  }
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">${parts.join('')}</g>`;
+}
+
+function renderStatsSvg(
+  el: StatsElement,
+  allPageElements: LayoutElement[],
+  context: PrintLayoutRenderContext
+): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(25, el.widthMm);
+  const h = Math.max(18, el.heightMm);
+
+  const linkedMap =
+    (el.linkedMapFrameId
+      ? (allPageElements.find((e) => e.id === el.linkedMapFrameId && e.type === 'map') as MapFrameElement | undefined)
+      : (allPageElements.find((e) => e.type === 'map') as MapFrameElement | undefined)) || null;
+
+  const proj = resolveProjectGisData(linkedMap?.projectId || context.activeCaseId, context);
+  const metrics = computeUnifiedFarmMetrics(proj.state, proj.result, Boolean(proj.result));
+  const params = proj.result?.params || proj.state.params;
+
+  const labelsMap: Record<GisStatKey, { label: string; val: string }> = {
+    total_blocks: { label: 'Tirada Blocks', val: String(metrics.blocksCount) },
+    total_plots: { label: 'Plots Buuxa', val: String(metrics.fullPlotsCount) },
+    half_plots: { label: 'Half-Plots', val: String(metrics.halfPlotsCount) },
+    boundary_area: {
+      label: 'Bedka Xuduudka',
+      val: `${metrics.boundaryAreaSqM.toLocaleString()} m² (${metrics.boundaryAreaHa} ha)`,
+    },
+    plots_area: { label: 'Bedka Plots-ka', val: `${metrics.allPlotsAreaSqM.toLocaleString()} m²` },
+    divisible_area: {
+      label: 'Bedka La Qaybin Karo',
+      val: `${metrics.divisiblePlotsAreaSqM.toLocaleString()} m²`,
+    },
+    excluded_plots: { label: 'Plots Gaarka ah', val: String(metrics.excludedPlotsCount) },
+    plot_dimensions: { label: 'Cabbirka Plot', val: `${params.pw} × ${params.pd} m` },
+    road_width: { label: 'Waddooyinka', val: `${params.rU} m / ${params.rV} m` },
+    special_roads: {
+      label: 'Waddooyin Gaar ah',
+      val: String(proj.state.specialRoads?.length || params.specialRoads?.length || 0),
+    },
+  };
+
+  const fontMm = Math.max(2.0, (el.fontSizePt || 8) * 0.3527);
+  const pad = 2.8;
+  const parts: string[] = [];
+  parts.push(
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor || '#FFFFFF')}" stroke="${escapeXml(el.borderColor || '#0F172A')}" stroke-width="${el.borderWidthMm ?? 0.35}" rx="0.8"/>`
+  );
+  parts.push(
+    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + fontMm).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${(fontMm * 1.15).toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(el.title || 'Xogta GIS')}</text>`
+  );
+  parts.push(
+    `<line x1="${(x + pad).toFixed(2)}" y1="${(y + pad + fontMm * 1.45).toFixed(2)}" x2="${(x + w - pad).toFixed(2)}" y2="${(y + pad + fontMm * 1.45).toFixed(2)}" stroke="#CBD5E1" stroke-width="0.2"/>`
+  );
+
+  const rowStartY = y + pad + fontMm * 2.5;
+  const rowStep = Math.max(3.8, fontMm * 1.65);
+
+  el.selectedStatKeys.forEach((key, idx) => {
+    const ry = rowStartY + idx * rowStep;
+    if (ry + 1.5 > y + h) return;
+    const item = labelsMap[key];
+    if (!item) return;
+    parts.push(
+      `<text x="${(x + pad).toFixed(2)}" y="${ry.toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${fontMm.toFixed(2)}" fill="#475569">${escapeXml(item.label)}</text>` +
+        `<text x="${(x + w - pad).toFixed(2)}" y="${ry.toFixed(2)}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.textColor)}">${escapeXml(item.val)}</text>`
+    );
+  });
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">${parts.join('')}</g>`;
+}
+
+function renderTextOrMetadataSvg(
+  el: TextElement | MetadataElement,
+  allPageElements: LayoutElement[],
+  context: PrintLayoutRenderContext
+): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(10, el.widthMm);
+  const h = Math.max(5, el.heightMm);
+  const fontMm = Math.max(2.0, (el.fontSizePt || 10) * 0.3527);
+  const fontWeight = el.type === 'text' ? (el.fontWeight === 'extrabold' ? '800' : el.fontWeight) : '700';
+  const fontStyle = el.type === 'text' ? el.fontStyle : 'normal';
+
+  let content = el.text || '';
+  if (el.type === 'metadata' && el.autoValue) {
+    if (el.metaKind === 'date') {
+      content = new Date().toISOString().slice(0, 10);
+    } else if (el.metaKind === 'location') {
+      const mapEl = allPageElements.find((e) => e.type === 'map') as MapFrameElement | undefined;
+      const proj = resolveProjectGisData(mapEl?.projectId || context.activeCaseId, context);
+      if (proj.result && proj.result.bring.length > 0) {
+        const ll = proj.result.inv(proj.result.bring[0]);
+        content = `${ll[1].toFixed(4)}°N, ${ll[0].toFixed(4)}°E (UTM ${proj.result.zone}${proj.result.south ? 'S' : 'N'})`;
+      }
+    }
+  }
+
+  const parts: string[] = [];
+  if (el.backgroundColor && el.backgroundColor !== 'transparent') {
+    parts.push(
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor)}" stroke="${escapeXml(el.borderColor || 'transparent')}" stroke-width="${el.borderWidthMm ?? 0}" rx="0.6"/>`
+    );
+  }
+
+  const padX = 1.5;
+  const approxChars = Math.max(6, Math.floor(((w - padX * 2) / (fontMm * 0.56))));
+  const wrapped = wrapTextLines(content, approxChars);
+  const anchor = el.textAlign === 'center' ? 'middle' : el.textAlign === 'right' ? 'end' : 'start';
+  const tx =
+    el.textAlign === 'center' ? x + w / 2 : el.textAlign === 'right' ? x + w - padX : x + padX;
+  const lineH = fontMm * 1.32;
+
+  wrapped.forEach((line, idx) => {
+    const ty = y + fontMm * 1.05 + idx * lineH;
+    if (ty > y + h + 1) return;
+    parts.push(
+      `<text x="${tx.toFixed(2)}" y="${ty.toFixed(2)}" text-anchor="${anchor}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${fontMm.toFixed(2)}" font-weight="${fontWeight}" font-style="${fontStyle}" fill="${escapeXml(el.textColor || '#0F172A')}">${escapeXml(line)}</text>`
+    );
+  });
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">${parts.join('')}</g>`;
+}
+
+function renderShapeSvg(el: ShapeElement): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(2, el.widthMm);
+  const h = Math.max(2, el.heightMm);
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  const sw = el.strokeWidthMm ?? 0.5;
+  let body = '';
+
+  if (el.shapeKind === 'circle') {
+    body = `<ellipse cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" rx="${(w / 2).toFixed(2)}" ry="${(h / 2).toFixed(2)}" fill="${escapeXml(el.fillColor)}" stroke="${escapeXml(el.strokeColor)}" stroke-width="${sw}"/>`;
+  } else if (el.shapeKind === 'line') {
+    body = `<line x1="${x.toFixed(2)}" y1="${cy.toFixed(2)}" x2="${(x + w).toFixed(2)}" y2="${cy.toFixed(2)}" stroke="${escapeXml(el.strokeColor)}" stroke-width="${Math.max(0.3, sw)}" stroke-linecap="round"/>`;
+  } else {
+    body = `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" rx="${el.cornerRadiusMm || 0}" fill="${escapeXml(el.fillColor)}" stroke="${escapeXml(el.strokeColor)}" stroke-width="${sw}"/>`;
+  }
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${cx.toFixed(2)} ${cy.toFixed(2)})">${body}</g>`;
+}
+
+function renderTableSvg(el: TableElement): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(20, el.widthMm);
+  const h = Math.max(12, el.heightMm);
+  const fontMm = Math.max(1.8, (el.fontSizePt || 7.5) * 0.3527);
+  const cols = Math.max(1, el.headers.length);
+  const colW = w / cols;
+
+  const parts: string[] = [];
+  parts.push(
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor || '#FFFFFF')}" stroke="${escapeXml(el.gridColor || '#CBD5E1')}" stroke-width="${el.borderWidthMm ?? 0.3}"/>`
+  );
+
+  let curY = y;
+  if (el.title) {
+    const titleH = fontMm * 2.1;
+    parts.push(
+      `<text x="${(x + 2).toFixed(2)}" y="${(curY + titleH * 0.68).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 1.1).toFixed(2)}" font-weight="800" fill="${escapeXml(el.cellTextColor)}">${escapeXml(el.title)}</text>`
+    );
+    curY += titleH;
+  }
+
+  const headH = Math.max(4.5, fontMm * 2.1);
+  parts.push(
+    `<rect x="${x}" y="${curY.toFixed(2)}" width="${w}" height="${headH.toFixed(2)}" fill="${escapeXml(el.headerBgColor)}"/>`
+  );
+  el.headers.forEach((hd, cIdx) => {
+    const hx = x + cIdx * colW + 1.8;
+    parts.push(
+      `<text x="${hx.toFixed(2)}" y="${(curY + headH * 0.62).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.headerTextColor)}">${escapeXml(hd)}</text>`
+    );
+  });
+  curY += headH;
+
+  const remH = Math.max(4, y + h - curY);
+  const rowH = Math.max(4.2, Math.min(7, remH / Math.max(1, el.rows.length)));
+  el.rows.forEach((row, rIdx) => {
+    const ry = curY + rIdx * rowH;
+    if (ry + rowH * 0.5 > y + h) return;
+    if (rIdx % 2 === 1) {
+      parts.push(
+        `<rect x="${x}" y="${ry.toFixed(2)}" width="${w}" height="${rowH.toFixed(2)}" fill="#F8FAFC"/>`
+      );
+    }
+    parts.push(
+      `<line x1="${x}" y1="${(ry + rowH).toFixed(2)}" x2="${x + w}" y2="${(ry + rowH).toFixed(2)}" stroke="${escapeXml(el.gridColor)}" stroke-width="0.2"/>`
+    );
+    row.slice(0, cols).forEach((cell, cIdx) => {
+      const cx = x + cIdx * colW + 1.8;
+      parts.push(
+        `<text x="${cx.toFixed(2)}" y="${(ry + rowH * 0.64).toFixed(2)}" font-family="JetBrains Mono, Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 0.94).toFixed(2)}" fill="${escapeXml(el.cellTextColor)}">${escapeXml(cell)}</text>`
+      );
+    });
+  });
+
+  // Vertical column dividers
+  for (let c = 1; c < cols; c++) {
+    const vx = x + c * colW;
+    parts.push(
+      `<line x1="${vx.toFixed(2)}" y1="${(y + (el.title ? fontMm * 2.1 : 0)).toFixed(2)}" x2="${vx.toFixed(2)}" y2="${(y + h).toFixed(2)}" stroke="${escapeXml(el.gridColor)}" stroke-width="0.2"/>`
+    );
+  }
+
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">${parts.join('')}</g>`;
+}
+
+function renderImageSvg(el: ImageElement): string {
+  const x = el.xMm;
+  const y = el.yMm;
+  const w = Math.max(5, el.widthMm);
+  const h = Math.max(5, el.heightMm);
+  const ar = el.objectFit === 'cover' ? 'xMidYMid slice' : 'xMidYMid meet';
+  return `<g opacity="${el.opacity ?? 1}" transform="rotate(${el.rotationDeg || 0} ${(x + w / 2).toFixed(2)} ${(y + h / 2).toFixed(2)})">
+    ${el.backgroundColor && el.backgroundColor !== 'transparent' ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor)}"/>` : ''}
+    <image href="${escapeXml(el.srcDataUrl)}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="${ar}"/>
+    ${el.borderWidthMm ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke="${escapeXml(el.borderColor || '#0F172A')}" stroke-width="${el.borderWidthMm}"/>` : ''}
+  </g>`;
+}
+
+/**
+ * Pure deterministic WYSIWYG SVG generator shared between live canvas & all exports (PDF/PNG/JPG/SVG).
+ * Always passes `includeEditorGuides: false` during export so ZERO app chrome/guides leak into print.
+ */
+export function buildPageSvgString(
+  doc: PrintLayoutDocument,
+  pageId: string,
+  context: PrintLayoutRenderContext,
+  options: PageRenderOptions = {}
+): string {
+  const { widthMm, heightMm } = getPageDimensionsMm(doc.pageConfig);
+  const bgColor = doc.pageConfig.backgroundColor || '#FFFFFF';
+
+  const parts: string[] = [];
+  parts.push(
+    `<rect x="0" y="0" width="${widthMm}" height="${heightMm}" fill="${escapeXml(bgColor)}"/>`
+  );
+
+  // Editor-only margins & snap grid (never included in exported PDF/PNG/JPG/SVG!)
+  if (options.includeEditorGuides) {
+    if (doc.pageConfig.showGrid) {
+      const sp = Math.max(2, doc.pageConfig.gridSpacingMm || 10);
+      const gid = `page_grid_${pageId.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+      parts.push(
+        `<defs><pattern id="${gid}" width="${sp}" height="${sp}" patternUnits="userSpaceOnUse"><path d="M ${sp} 0 L 0 0 0 ${sp}" fill="none" stroke="#CBD5E1" stroke-width="0.22"/></pattern></defs>` +
+          `<rect x="0" y="0" width="${widthMm}" height="${heightMm}" fill="url(#${gid})"/>`
+      );
+    }
+    const m = doc.pageConfig.marginsMm;
+    const mw = Math.max(0, widthMm - m.left - m.right);
+    const mh = Math.max(0, heightMm - m.top - m.bottom);
+    if (mw > 0 && mh > 0) {
+      parts.push(
+        `<rect x="${m.left}" y="${m.top}" width="${mw}" height="${mh}" fill="none" stroke="#38BDF8" stroke-opacity="0.5" stroke-width="0.25" stroke-dasharray="1.5 1.2"/>`
+      );
+    }
+  }
+
+  const pageElements = doc.elements
+    .filter((el) => el.pageId === pageId && el.visible)
+    .sort((a, b) => (a.zIndex || 1) - (b.zIndex || 1));
+
+  for (const el of pageElements) {
+    if (el.type === 'map') {
+      parts.push(renderMapFrameSvg(el, context, options));
+    } else if (el.type === 'legend') {
+      parts.push(renderLegendSvg(el, pageElements, context));
+    } else if (el.type === 'north_arrow') {
+      parts.push(renderNorthArrowSvg(el, pageElements));
+    } else if (el.type === 'scale_bar') {
+      parts.push(renderScaleBarSvg(el, pageElements));
+    } else if (el.type === 'stats') {
+      parts.push(renderStatsSvg(el, pageElements, context));
+    } else if (el.type === 'text' || el.type === 'metadata') {
+      parts.push(renderTextOrMetadataSvg(el, pageElements, context));
+    } else if (el.type === 'shape') {
+      parts.push(renderShapeSvg(el));
+    } else if (el.type === 'table') {
+      parts.push(renderTableSvg(el));
+    } else if (el.type === 'image') {
+      parts.push(renderImageSvg(el));
+    }
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${widthMm}mm" height="${heightMm}mm" viewBox="0 0 ${widthMm} ${heightMm}">${parts.join('')}</svg>`;
+}
+
+/* ============================================================================
+ * SVG / PNG / JPG / Multi-page Binary PDF Exporters
+ * ============================================================================ */
+
+function sanitizeExportFilename(name: string, ext: string): string {
+  const base = (name || 'Beerta_Print_Layout')
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60);
+  return `${base || 'Beerta_Print_Layout'}.${ext}`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+async function svgStringToRasterDataUrl(
+  svgString: string,
+  widthMm: number,
+  heightMm: number,
+  mimeType: 'image/png' | 'image/jpeg',
+  targetDpi = 210
+): Promise<{ dataUrl: string; pixelWidth: number; pixelHeight: number }> {
+  // Compute high-resolution pixel size capped at 2600px on long side for mobile RAM safety
+  let pixelWidth = Math.round((widthMm / 25.4) * targetDpi);
+  let pixelHeight = Math.round((heightMm / 25.4) * targetDpi);
+  const maxDim = Math.max(pixelWidth, pixelHeight);
+  if (maxDim > 2600) {
+    const ratio = 2600 / maxDim;
+    pixelWidth = Math.round(pixelWidth * ratio);
+    pixelHeight = Math.round(pixelHeight * ratio);
+  }
+  pixelWidth = Math.max(400, pixelWidth);
+  pixelHeight = Math.max(400, pixelHeight);
+
+  const canvas = document.createElement('canvas');
+  canvas.width = pixelWidth;
+  canvas.height = pixelHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D context is unavailable.');
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, pixelWidth, pixelHeight);
+
+  const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        ctx.drawImage(img, 0, 0, pixelWidth, pixelHeight);
+        resolve();
+      };
+      img.onerror = () => reject(new Error('Failed to rasterize SVG layout.'));
+      img.src = svgUrl;
+    });
+  } finally {
+    URL.revokeObjectURL(svgUrl);
+  }
+
+  const quality = mimeType === 'image/jpeg' ? 0.92 : undefined;
+  const dataUrl = canvas.toDataURL(mimeType, quality);
+  return { dataUrl, pixelWidth, pixelHeight };
+}
+
+export async function exportPrintLayoutSvg(
+  doc: PrintLayoutDocument,
+  context: PrintLayoutRenderContext,
+  pageId?: string
+): Promise<string> {
+  const tileCache = await preloadBasemapTilesForDocument(doc, context);
+  const targetPageId = pageId || doc.pages[0]?.id;
+  if (!targetPageId) throw new Error('Layout has no pages.');
+
+  const svgStr = buildPageSvgString(
+    doc,
+    targetPageId,
+    { ...context, tileDataUrlCache: tileCache },
+    { includeEditorGuides: false, allowDirectTileUrls: false }
+  );
+  const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+  const filename = sanitizeExportFilename(doc.name, 'svg');
+  triggerBlobDownload(blob, filename);
+  return filename;
+}
+
+export async function exportPrintLayoutRaster(
+  doc: PrintLayoutDocument,
+  context: PrintLayoutRenderContext,
+  format: 'png' | 'jpg',
+  pageId?: string
+): Promise<string> {
+  const tileCache = await preloadBasemapTilesForDocument(doc, context);
+  const targetPageId = pageId || doc.pages[0]?.id;
+  if (!targetPageId) throw new Error('Layout has no pages.');
+
+  const { widthMm, heightMm } = getPageDimensionsMm(doc.pageConfig);
+  const svgStr = buildPageSvgString(
+    doc,
+    targetPageId,
+    { ...context, tileDataUrlCache: tileCache },
+    { includeEditorGuides: false, allowDirectTileUrls: false }
+  );
+
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+  const { dataUrl } = await svgStringToRasterDataUrl(svgStr, widthMm, heightMm, mime, 220);
+
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  const filename = sanitizeExportFilename(doc.name, format);
+  triggerBlobDownload(blob, filename);
+  return filename;
+}
+
+export async function exportPrintLayoutPdf(
+  doc: PrintLayoutDocument,
+  context: PrintLayoutRenderContext
+): Promise<string> {
+  const tileCache = await preloadBasemapTilesForDocument(doc, context);
+  const { widthMm, heightMm } = getPageDimensionsMm(doc.pageConfig);
+
+  const pagesToEncode: PdfRasterPageInput[] = [];
+  for (const page of doc.pages) {
+    const svgStr = buildPageSvgString(
+      doc,
+      page.id,
+      { ...context, tileDataUrlCache: tileCache },
+      { includeEditorGuides: false, allowDirectTileUrls: false }
+    );
+    const { dataUrl, pixelWidth, pixelHeight } = await svgStringToRasterDataUrl(
+      svgStr,
+      widthMm,
+      heightMm,
+      'image/jpeg',
+      200
+    );
+    pagesToEncode.push({
+      widthMm,
+      heightMm,
+      pixelWidth,
+      pixelHeight,
+      jpegBytes: dataUrlToUint8Array(dataUrl),
+    });
+  }
+
+  const pdfBytes = buildMultiPagePdfBytes(pagesToEncode);
+  const pdfBlob = new Blob([pdfBytes.slice().buffer], { type: 'application/pdf' });
+  const filename = sanitizeExportFilename(doc.name, 'pdf');
+  triggerBlobDownload(pdfBlob, filename);
+  return filename;
+}

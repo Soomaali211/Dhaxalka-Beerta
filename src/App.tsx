@@ -1,55 +1,35 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   CaseLifecycleStatus,
-  HeirsInput,
-  EstateAssetItem,
-  EstateDeductionItem,
   Currency,
   EMPTY_HEIRS_INPUT,
+  EstateAssetItem,
+  EstateDeductionItem,
+  HeirsInput,
   SavedInheritanceCase,
 } from './types/inheritance';
 import { calculateInheritance } from './utils/faraidCalculator';
-import { exportInheritanceToExcel, exportInheritanceToCSV } from './utils/excelExporter';
-import { PRESET_SCENARIOS, PresetScenario } from './utils/presets';
+import { PRESET_SCENARIOS } from './utils/presets';
 
-import { DashboardView } from './components/DashboardView';
-import { SimpleApkCalculatorView } from './components/SimpleApkCalculatorView';
-import { ApkResultsAndNamesView } from './components/ApkResultsAndNamesView';
-import { BlocksAndPlotsDesignerView } from './components/BlocksAndPlotsDesignerView';
 import { InteractiveGisMapDashboard } from './components/InteractiveGisMapDashboard';
-import { ListDataView, ListDataCategoryTab } from './components/ListDataView';
+import { PrintLayoutDesignerView } from './components/PrintLayoutDesignerView';
+import { KaydSavedMapsView } from './components/KaydSavedMapsView';
 import { WelcomeSplashView } from './components/WelcomeSplashView';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { ExportOptionsModal } from './components/ExportOptionsModal';
-import { ExportHubView } from './components/ExportHubView';
-import {
-  CartographicPdfDocMode,
-  FarmCartographicPdfModal,
-} from './components/FarmCartographicPdfModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
 import { MobileTopAppBar, PrimaryDestination } from './components/MobileTopAppBar';
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { BackupRestoreModal, BackupRestoreMode } from './components/BackupRestoreModal';
-import { readAndNormalizeGisFile } from './utils/kmlAndGeoJsonParser';
-
-import { HeirConfigModal } from './components/HeirConfigModal';
-import { AssetsConfigModal } from './components/AssetsConfigModal';
-import { PresetsModal } from './components/PresetsModal';
-import { OfficialCertificateModal } from './components/OfficialCertificateModal';
-import { QuranicProofsModal } from './components/QuranicProofsModal';
 import { SavedCasesModal } from './components/SavedCasesModal';
-import { SimpleInheritancePdfModal } from './components/SimpleInheritancePdfModal';
+import { readAndNormalizeGisFile } from './utils/kmlAndGeoJsonParser';
 
 import {
   CaseExportMetadata,
-  LandAllocationMode,
   LandSubdivisionState,
 } from './types/landSubdivision';
 import {
-  DEFAULT_SUBDIVISION_PARAMS,
   HtmlGeoJsonSlot,
-  LAND_ALLOCATION_MODE_METADATA,
   allocatePlotsFairlyToHeirs,
   applyHtmlBoundarySelectionChange,
   applyHtmlGeoJsonSlotImport,
@@ -68,7 +48,6 @@ import {
 import { importSimultaneousFarmGeoJsonFiles } from './utils/demAndRoadTierEngine';
 import {
   CASE_STATUS_METADATA,
-  buildCaseChangeEntries,
   cloneSubdivisionStateIsolated,
   createEmptyLandSubdivisionState,
   createNewManagedCase,
@@ -86,39 +65,50 @@ import {
   pushUndoSnapshot,
 } from './utils/undoRedoEngine';
 import { ValidatedBackupPreview } from './utils/backupRestoreEngine';
-import { computeUnifiedFarmMetrics, countEnteredHeirs } from './utils/unifiedMetrics';
+import { computeUnifiedFarmMetrics } from './utils/unifiedMetrics';
 import {
   getStoredApkMobileModePreference,
   isNativeAndroidApkRuntime,
   safePersistJsonToLocalStorage,
-  saveApkMobileModePreference,
   shouldForceApkMobileLayout,
   syncApkMobileModeDocumentClass,
 } from './utils/androidApkBridge';
 
+import { PrintLayoutDocument } from './types/printLayout';
 import {
-  CheckCircle2,
-  X,
-  Map,
-  Wrench,
-  LayoutDashboard,
-} from 'lucide-react';
+  deleteLayoutsForProject,
+  deletePrintLayout,
+  duplicatePrintLayout,
+  loadAllPrintLayouts,
+  renamePrintLayout,
+  saveAllPrintLayouts,
+} from './utils/printLayoutStorage';
+
+import { CheckCircle2, FolderPlus, X } from 'lucide-react';
 
 const SAVED_CASES_STORAGE_KEY = 'faraid_saved_inheritance_cases';
 const GIS_SUBDIVISION_STORAGE_KEY = 'faraid_gis_subdivision_state_v2';
 const ACTIVE_CASE_ID_STORAGE_KEY = 'faraid_active_case_id_v1';
 const WELCOME_SPLASH_SESSION_KEY = 'beerta_welcome_seen_v1';
+const ACTIVE_DESTINATION_STORAGE_KEY = 'beeraha_active_destination';
 
-type LegacyTab =
-  | 'dashboard'
-  | 'cases'
-  | 'calculator'
-  | 'land_designer'
-  | 'results'
-  | 'records';
-
-type DashboardSubMode = 'interactive_map' | 'cad_designer' | 'overview';
-type CalculateSubMode = 'calculator' | 'results';
+function normalizeStoredDestination(raw: string | null): PrimaryDestination {
+  switch (raw) {
+    case 'khariidad':
+    case 'print_layout':
+    case 'kayd':
+      return raw;
+    case 'export':
+      return 'print_layout';
+    case 'list_data':
+      return 'kayd';
+    case 'dashboard':
+    case 'calculate':
+    case 'cad_designer':
+    default:
+      return 'khariidad';
+  }
+}
 
 interface InitialBootstrapState {
   cases: SavedInheritanceCase[];
@@ -155,7 +145,8 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
       defaultScenario.assets,
       defaultScenario.deductions
     );
-    const bItem = initialSubdivision.boundaryItems[initialSubdivision.selectedBoundaryIndex] || null;
+    const bItem =
+      initialSubdivision.boundaryItems[initialSubdivision.selectedBoundaryIndex] || null;
     const sCand =
       initialSubdivision.selectedSampleIndex >= 0
         ? initialSubdivision.sampleCandidates[initialSubdivision.selectedSampleIndex] || null
@@ -172,11 +163,11 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
     const bootstrapCase: SavedInheritanceCase = {
       id: 'case_default_initial',
       caseName: defaultScenario.heirs.deceasedName
-        ? `Kiiska ${defaultScenario.heirs.deceasedName}`
-        : 'Kiiska Tusaalaha Koowaad',
+        ? `Beerta ${defaultScenario.heirs.deceasedName}`
+        : 'Mashruuca Beerta Tusaalaha',
       referenceNumber: generateUniqueCaseReference([], nowIso.slice(0, 10)),
       caseDate: nowIso.slice(0, 10),
-      description: "Kiiska bilowga ah ee tusaalaha nidaamka Faraa'idka & Naqshadda Dhulka.",
+      description: 'Mashruuc GIS oo bilow ah (Blocks, Plots & Naqshadda Beerta).',
       status: 'socda',
       savedAt: nowIso,
       updatedAt: nowIso,
@@ -194,18 +185,20 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
         ? initialSubdivision.boundaryFileName || 'Beerta Tusaalaha'
         : 'Khariidad ma laha',
       blocksCount: initSubRes ? initSubRes.blocks.length : 0,
-      fullPlotsCount: computeUnifiedFarmMetrics(initialSubdivision, initSubRes, hasMap).fullPlotsCount,
-      validHalfPlotsCount: computeUnifiedFarmMetrics(initialSubdivision, initSubRes, hasMap).halfPlotsCount,
+      fullPlotsCount: computeUnifiedFarmMetrics(initialSubdivision, initSubRes, hasMap)
+        .fullPlotsCount,
+      validHalfPlotsCount: computeUnifiedFarmMetrics(initialSubdivision, initSubRes, hasMap)
+        .halfPlotsCount,
       clippedPlotsCount: initSubRes?.halfPlotSummary?.boundaryClippedPlotsCount || 0,
       landSubdivisionSnapshot: cloneSubdivisionStateIsolated(initialSubdivision),
       changeHistory: [
         {
           id: 'chg_bootstrap_1',
           changedAt: nowIso,
-          fieldSomali: 'Abuurista Kiiska',
+          fieldSomali: 'Abuurista Mashruuca',
           previousValue: '—',
-          newValue: 'Kiiska Tusaalaha Koowaad (KIIS-2026-0001)',
-          reason: 'Kiiska tusaalaha bilowga ah ee nidaamka.',
+          newValue: 'Mashruuca Beerta Tusaalaha',
+          reason: 'Mashruuca tusaalaha bilowga ah ee nidaamka.',
           caseStatus: 'socda',
         },
       ],
@@ -256,62 +249,31 @@ export default function App() {
     )
   );
 
-  // Open directly on the last active case's map (reopenable anytime from drawer)
+  // Isolated Print Layout documents linked by projectId (never embedded inside geographic case snapshots)
+  const [allPrintLayouts, setAllPrintLayouts] = useState<PrintLayoutDocument[]>(() =>
+    loadAllPrintLayouts()
+  );
+  const [pendingOpenLayoutId, setPendingOpenLayoutId] = useState<string | null>(null);
+
+  const handleUpdateAllPrintLayouts = useCallback((nextLayouts: PrintLayoutDocument[]) => {
+    setAllPrintLayouts(nextLayouts);
+    saveAllPrintLayouts(nextLayouts);
+  }, []);
+
   const [showWelcomeSplash, setShowWelcomeSplash] = useState<boolean>(false);
 
-  // 4 Primary Destinations + Contextual Sub-Modes with LocalStorage Persistence
+  // ONLY THREE PRIMARY NAVIGATION SECTIONS: KHARIIDAD | PRINT LAYOUT | KAYD
   const [activeDestination, setActiveDestination] = useState<PrimaryDestination>(() => {
     try {
-      const saved = localStorage.getItem('beeraha_active_destination') as PrimaryDestination | null;
-      if (saved && ['dashboard', 'calculate', 'cad_designer', 'list_data', 'export'].includes(saved)) {
-        return saved;
-      }
+      return normalizeStoredDestination(localStorage.getItem(ACTIVE_DESTINATION_STORAGE_KEY));
     } catch {
-      // ignore
+      return 'khariidad';
     }
-    return 'dashboard';
   });
-  const [dashboardMode, setDashboardMode] = useState<DashboardSubMode>(() => {
-    try {
-      const saved = localStorage.getItem('beeraha_dashboard_mode') as DashboardSubMode | null;
-      if (saved && ['interactive_map', 'cad_designer', 'overview'].includes(saved)) {
-        return saved;
-      }
-    } catch {
-      // ignore
-    }
-    return 'interactive_map';
-  });
-  const [calculateMode, setCalculateMode] = useState<CalculateSubMode>(() => {
-    try {
-      const saved = localStorage.getItem('beeraha_calculate_mode') as CalculateSubMode | null;
-      if (saved && ['calculator', 'results', 'inheritance_tree'].includes(saved)) {
-        return saved;
-      }
-    } catch {
-      // ignore
-    }
-    return 'calculator';
-  });
-  const [listDataMode, setListDataMode] = useState<ListDataCategoryTab>(() => {
-    try {
-      const saved = localStorage.getItem('beeraha_list_data_mode') as ListDataCategoryTab | null;
-      if (
-        saved &&
-        ['cases', 'plots', 'blocks', 'heirs', 'excel', 'settings', 'export'].includes(saved)
-      ) {
-        return saved;
-      }
-    } catch {
-      // ignore
-    }
-    return 'cases';
-  });
+
   const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(false);
   const isNativeApk = useMemo(() => isNativeAndroidApkRuntime(), []);
-  const [apkMobileModePref, setApkMobileModePref] = useState<boolean | null>(() =>
-    getStoredApkMobileModePreference()
-  );
+  const apkMobileModePref = useMemo(() => getStoredApkMobileModePreference(), []);
   const isApkMobileMode = useMemo(
     () => shouldForceApkMobileLayout(apkMobileModePref, isNativeApk),
     [apkMobileModePref, isNativeApk]
@@ -321,28 +283,10 @@ export default function App() {
     syncApkMobileModeDocumentClass(isApkMobileMode);
   }, [isApkMobileMode]);
 
-  const handleToggleApkMobileModePref = useCallback(
-    (nextPref: boolean | null) => {
-      saveApkMobileModePreference(nextPref);
-      setApkMobileModePref(nextPref);
-    },
-    []
-  );
-
-  // Selected GIS Scope (Plot / Block / All Farm) synced between Map (Screen 6) & Calculator (Screen 5)
+  // Selected GIS Scope inside InteractiveGisMapDashboard
   const [selectedTargetScope, setSelectedTargetScope] = useState<string>('all_farm');
-  const [mapInspectedPlotId, setMapInspectedPlotId] = useState<string | null>(null);
-  const [mapVisibleStats, setMapVisibleStats] = useState<{
-    visibleCount: number;
-    totalCount: number;
-    visibleIds: Set<string> | null;
-  }>({
-    visibleCount: 0,
-    totalCount: 0,
-    visibleIds: null,
-  });
 
-  // Per-Case Isolated Undo / Redo History Engine
+  // Per-Case Isolated Undo / Redo History Engine for KHARIIDAD GIS workspace
   const [undoHistoriesByCaseId, setUndoHistoriesByCaseId] = useState<
     Record<string, UndoRedoState<CaseWorkspaceSnapshot>>
   >(() => {
@@ -359,16 +303,14 @@ export default function App() {
       subdivisionState: initSub,
     };
     return {
-      [initialWorkspace.activeCase.id]: createUndoRedoHistory(initSnap, 'Bilowga Kiiska'),
+      [initialWorkspace.activeCase.id]: createUndoRedoHistory(initSnap, 'Bilowga Khariidadda'),
     };
   });
 
   const skipUndoPushRef = useRef<boolean>(false);
 
-  // Record workspace edits per active case (debounced to group rapid keystrokes cleanly)
   useEffect(() => {
     if (!activeCaseId) return;
-
     if (skipUndoPushRef.current) {
       skipUndoPushRef.current = false;
       return;
@@ -389,10 +331,10 @@ export default function App() {
         if (!existing) {
           return {
             ...prev,
-            [activeCaseId]: createUndoRedoHistory(nextSnap, 'Bilowga Kiiska'),
+            [activeCaseId]: createUndoRedoHistory(nextSnap, 'Bilowga Khariidadda'),
           };
         }
-        const updated = pushUndoSnapshot(existing, nextSnap, 'Wax-ka-beddelka Kiiska');
+        const updated = pushUndoSnapshot(existing, nextSnap, 'Wax-ka-beddelka Khariidadda');
         if (updated === existing) return prev;
         return {
           ...prev,
@@ -404,12 +346,12 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [activeCaseId, heirsInput, assets, deductions, currency, subdivisionState]);
 
-  // Persist activeCaseId, GIS snapshot & savedCases
+  // Persist activeCaseId, GIS snapshot, savedCases, activeDestination, and Print Layouts
   useEffect(() => {
     try {
       localStorage.setItem(ACTIVE_CASE_ID_STORAGE_KEY, activeCaseId);
     } catch {
-      // ignore storage errors
+      // ignore
     }
   }, [activeCaseId]);
 
@@ -421,64 +363,43 @@ export default function App() {
     safePersistJsonToLocalStorage(SAVED_CASES_STORAGE_KEY, savedCases);
   }, [savedCases]);
 
-  // Persist Active Navigation Destination & Sub-Modes
   useEffect(() => {
     try {
-      localStorage.setItem('beeraha_active_destination', activeDestination);
+      localStorage.setItem(ACTIVE_DESTINATION_STORAGE_KEY, activeDestination);
     } catch {
       // ignore
     }
   }, [activeDestination]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('beeraha_dashboard_mode', dashboardMode);
-    } catch {
-      // ignore
-    }
-  }, [dashboardMode]);
+    saveAllPrintLayouts(allPrintLayouts);
+  }, [allPrintLayouts]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('beeraha_calculate_mode', calculateMode);
-    } catch {
-      // ignore
-    }
-  }, [calculateMode]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('beeraha_list_data_mode', listDataMode);
-    } catch {
-      // ignore
-    }
-  }, [listDataMode]);
-
-  // Modals
-  const [isHeirConfigOpen, setIsHeirConfigOpen] = useState<boolean>(false);
-  const [isAssetsConfigOpen, setIsAssetsConfigOpen] = useState<boolean>(false);
-  const [isPresetsOpen, setIsPresetsOpen] = useState<boolean>(false);
-  const [isCertificateOpen, setIsCertificateOpen] = useState<boolean>(false);
-  const [isQuranicOpen, setIsQuranicOpen] = useState<boolean>(false);
+  // Shared Modals
   const [isSavedCasesOpen, setIsSavedCasesOpen] = useState<boolean>(false);
   const [isBackupRestoreOpen, setIsBackupRestoreOpen] = useState<boolean>(false);
-  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
-  const [isSimplePdfOpen, setIsSimplePdfOpen] = useState<boolean>(false);
-  const [cartoPdfModal, setCartoPdfModal] = useState<{
-    isOpen: boolean;
-    mode: CartographicPdfDocMode;
-  }>({ isOpen: false, mode: 'layout11' });
+
+  // Create New Project modal triggered from Kayd
+  const [isNewProjectModalOpen, setIsNewProjectModalOpen] = useState<boolean>(false);
+  const [newProjName, setNewProjName] = useState<string>('');
+  const [newProjRef, setNewProjRef] = useState<string>('');
+  const [newProjDesc, setNewProjDesc] = useState<string>('');
 
   // Toast notification
   const [notification, setNotification] = useState<{
     title: string;
     message: string;
   } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((title: string, message: string) => {
     setNotification({ title, message });
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setNotification(null);
+      toastTimerRef.current = null;
     }, 4500);
   }, []);
 
@@ -486,70 +407,19 @@ export default function App() {
     try {
       sessionStorage.setItem(WELCOME_SPLASH_SESSION_KEY, '1');
     } catch {
-      // ignore storage errors
+      // ignore
     }
     setShowWelcomeSplash(false);
     if (target) {
       setActiveDestination(target);
-      if (target === 'dashboard') setDashboardMode('interactive_map');
-      if (target === 'calculate') setCalculateMode('calculator');
     }
   }, []);
 
-  const handleVisiblePlotsChange = useCallback(
-    (visibleCount: number, totalCount: number, visibleIds: Set<string>) => {
-      setMapVisibleStats({ visibleCount, totalCount, visibleIds });
-    },
-    []
-  );
-
-  // Bridge legacy child navigation callbacks cleanly into the 4 Primary Destinations
-  const navigateLegacyTab = useCallback(
-    (tab: LegacyTab) => {
-      switch (tab) {
-        case 'land_designer':
-          setActiveDestination('cad_designer');
-          break;
-        case 'dashboard':
-          setActiveDestination('dashboard');
-          break;
-        case 'calculator':
-          setActiveDestination('calculate');
-          setCalculateMode('calculator');
-          break;
-        case 'results':
-          if (countEnteredHeirs(heirsInput) === 0) {
-            showToast(
-              'Geli Dhaxlayaasha Marka Hore',
-              'Fadlan geli ugu yaraan hal dhaxle ka hor inta aanad eegin natiijada.'
-            );
-            setActiveDestination('calculate');
-            setCalculateMode('calculator');
-            break;
-          }
-          setActiveDestination('calculate');
-          setCalculateMode('results');
-          break;
-        case 'cases':
-          setActiveDestination('list_data');
-          setListDataMode('cases');
-          break;
-        case 'records':
-          setActiveDestination('list_data');
-          setListDataMode('excel');
-          break;
-      }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    },
-    [heirsInput, showToast]
-  );
-
-  // Real-time Shariah Faraid calculation (Single Source of Truth)
+  // Underlying protected engines retained for GIS layers & allocation rendering
   const calculationResult = useMemo(() => {
     return calculateInheritance(heirsInput, assets, deductions);
   }, [heirsInput, assets, deductions]);
 
-  // Real-time GIS Blocks, Plots & Half Plot Validation computation
   const subdivisionResult = useMemo(() => {
     const bItem = subdivisionState.boundaryItems[subdivisionState.selectedBoundaryIndex] || null;
     const sCand =
@@ -573,7 +443,6 @@ export default function App() {
     subdivisionState.specialAreaItems,
   ]);
 
-  // Real-time Fair Multi-Zone, Multi-Tier & Non-Adjacent-Block Sharia Plot Allocation
   const fairLandAllocation = useMemo(() => {
     return allocatePlotsFairlyToHeirs(
       subdivisionResult,
@@ -614,7 +483,6 @@ export default function App() {
     heirsInput,
   ]);
 
-  // Keep Estate Assets automatically synchronized whenever GIS Subdivision is linked
   useEffect(() => {
     if (!subdivisionState.isLinkedToEstate || !subdivisionResult) return;
     setAssets((prevAssets) =>
@@ -645,16 +513,12 @@ export default function App() {
     [subdivisionState]
   );
 
-  // Automatically keep the active case's isolated snapshot synchronized in `savedCases` (E10, E11)
+  // Sync active project's isolated GIS snapshot in savedCases
   useEffect(() => {
     if (!activeCaseId) return;
     const heirCountNow = calculationResult.heirShares.reduce((sum, h) => sum + h.count, 0);
     const hasMapNow = doesSubdivisionHaveGeometry(subdivisionState);
     const unifiedNow = computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, hasMapNow);
-    const blocksCountNow = unifiedNow.blocksCount;
-    const fullPlotsCountNow = unifiedNow.fullPlotsCount;
-    const validHalfPlotsCountNow = unifiedNow.halfPlotsCount;
-    const clippedPlotsCountNow = unifiedNow.clippedPlotsCount;
 
     setSavedCases((prev) =>
       prev.map((c) => {
@@ -676,10 +540,10 @@ export default function App() {
               c.linkedGeometrySourceLabel ||
               'Khariidad ku xidhan'
             : 'Khariidad ma laha',
-          blocksCount: blocksCountNow,
-          fullPlotsCount: fullPlotsCountNow,
-          validHalfPlotsCount: validHalfPlotsCountNow,
-          clippedPlotsCount: clippedPlotsCountNow,
+          blocksCount: unifiedNow.blocksCount,
+          fullPlotsCount: unifiedNow.fullPlotsCount,
+          validHalfPlotsCount: unifiedNow.halfPlotsCount,
+          clippedPlotsCount: unifiedNow.clippedPlotsCount,
           landSubdivisionSnapshot: hasMapNow
             ? cloneSubdivisionStateIsolated(subdivisionState)
             : createEmptyLandSubdivisionState(),
@@ -706,19 +570,17 @@ export default function App() {
 
   const activeCaseMeta: CaseExportMetadata = useMemo(
     () => ({
-      caseName:
-        activeCase?.caseName ||
-        (heirsInput.deceasedName ? `Kiiska ${heirsInput.deceasedName}` : 'Kiis Dhaxal'),
+      caseName: activeCase?.caseName || 'Mashruuc Beerta',
       referenceNumber: activeCase?.referenceNumber || 'KIIS-REF-0001',
       caseDate: activeCase?.caseDate || new Date().toISOString().slice(0, 10),
       caseStatus: activeCase
         ? CASE_STATUS_METADATA[activeCase.status].labelSomali
         : 'Socda',
     }),
-    [activeCase, heirsInput.deceasedName]
+    [activeCase]
   );
 
-  // Per-case Undo & Redo handlers
+  // Per-project Undo & Redo for Khariidad
   const activeUndoHistory = undoHistoriesByCaseId[activeCaseId];
   const canUndo = Boolean(activeUndoHistory && activeUndoHistory.past.length > 0);
   const canRedo = Boolean(activeUndoHistory && activeUndoHistory.future.length > 0);
@@ -742,7 +604,7 @@ export default function App() {
 
     showToast(
       `Dib Waa Loo Celiyey · ${activeCaseMeta.referenceNumber}`,
-      'Tallaabadii u dambaysay ee kiiskan dib ayaa loo soo celiyey.'
+      'Tallaabadii u dambaysay ee khariidadda dib ayaa loo soo celiyey.'
     );
   }, [activeCaseId, activeCaseMeta.referenceNumber, showToast, undoHistoriesByCaseId]);
 
@@ -765,13 +627,14 @@ export default function App() {
 
     showToast(
       `Horay Waa Loo Celiyey · ${activeCaseMeta.referenceNumber}`,
-      'Isbeddelkii kiiskan dib ayaa loo fuliyey.'
+      'Isbeddelkii khariidadda dib ayaa loo fuliyey.'
     );
   }, [activeCaseId, activeCaseMeta.referenceNumber, showToast, undoHistoriesByCaseId]);
 
-  // Keyboard shortcuts for Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z)
+  // Global keyboard shortcuts for Undo/Redo while on Khariidad
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (activeDestination !== 'khariidad') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -800,248 +663,109 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [canRedo, canUndo, handleRedo, handleUndo]);
+  }, [activeDestination, canRedo, canUndo, handleRedo, handleUndo]);
 
-  const linkedLandAllocation = subdivisionState.isLinkedToEstate ? fairLandAllocation : null;
+  // Helper: load a saved project into active workspace state without forcing a destination switch
+  const loadProjectStateOnly = useCallback(
+    (sc: SavedInheritanceCase) => {
+      const isolatedSnap = hydrateCaseSubdivisionSnapshot(
+        sc.landSubdivisionSnapshot,
+        sc.hasMapGeometry
+      );
+      const nextHeirs = JSON.parse(JSON.stringify(sc.heirsInput)) as HeirsInput;
+      const nextAssets = JSON.parse(JSON.stringify(sc.assets)) as EstateAssetItem[];
+      const nextDeductions = JSON.parse(JSON.stringify(sc.deductions)) as EstateDeductionItem[];
+      const nextCurrency: Currency = sc.currency || currency;
 
-  const handleSyncAndLinkSubdivisionToEstate = () => {
-    if (!subdivisionResult || subdivisionResult.plots.length === 0) return;
-    setSubdivisionState((prev) => ({ ...prev, isLinkedToEstate: true }));
-    setAssets((prevAssets) =>
-      syncSubdivisionToEstateAssets(
-        prevAssets,
-        subdivisionResult,
-        subdivisionState.blockTiers,
-        subdivisionState.plotTierOverrides,
-        subdivisionState.tierUnitPrices,
-        subdivisionState.plotMetadata,
-        subdivisionState.blockMetadata,
-        Boolean(subdivisionState.includeValidHalfPlotsInAllocation)
-      )
-    );
-    const divCount = fairLandAllocation?.totalFullPlots ?? subdivisionResult.plots.length;
-    const exclCount = fairLandAllocation?.excludedPlotsCount ?? 0;
-    showToast(
-      'Naqshadda Dhulka Waa Lagu Xidhay Kiiska',
-      exclCount > 0
-        ? `${divCount} Plot oo la qaybinayo ayaa lagu xidhay ${activeCaseMeta.referenceNumber} (${exclCount} plot waa laga reebay qaybinta).`
-        : `${divCount} Plot oo ku firdhisan Zones (A–D) iyo Heerarka (H1–H3) ayaa lagu xidhay ${activeCaseMeta.referenceNumber}.`
-    );
-  };
-
-  const handleChangeLandAllocationMode = useCallback(
-    (mode: LandAllocationMode) => {
-      const shouldAutoLinkGis =
-        currentHasMap &&
-        Boolean(subdivisionResult && subdivisionResult.plots.length > 0) &&
-        selectedTargetScope === 'all_farm' &&
-        !subdivisionState.isLinkedToEstate;
-
-      setSubdivisionState((prev) => ({
-        ...prev,
-        allocationMode: mode,
-        isLinkedToEstate: shouldAutoLinkGis ? true : prev.isLinkedToEstate,
-        approvalStatus: prev.approvalStatus === 'approved' ? 'under_review' : prev.approvalStatus,
-        auditHistory: [
-          ...prev.auditHistory,
-          createAuditEntry(
-            'auto_proposal',
-            `Habka Qaybinta Dhaxalka waa loo beddelay: ${LAND_ALLOCATION_MODE_METADATA[mode].titleSomali}.`
+      skipUndoPushRef.current = true;
+      setUndoHistoriesByCaseId((prev) => {
+        if (prev[sc.id]) return prev;
+        return {
+          ...prev,
+          [sc.id]: createUndoRedoHistory(
+            {
+              caseId: sc.id,
+              heirsInput: nextHeirs,
+              assets: nextAssets,
+              deductions: nextDeductions,
+              currency: nextCurrency,
+              subdivisionState: isolatedSnap,
+            },
+            'Furitaanka Mashruuca'
           ),
-        ],
-      }));
+        };
+      });
 
-      if (shouldAutoLinkGis && subdivisionResult) {
-        setAssets((prevAssets) =>
-          syncSubdivisionToEstateAssets(
-            prevAssets,
-            subdivisionResult,
-            subdivisionState.blockTiers,
-            subdivisionState.plotTierOverrides,
-            subdivisionState.tierUnitPrices,
-            subdivisionState.plotMetadata,
-            subdivisionState.blockMetadata,
-            Boolean(subdivisionState.includeValidHalfPlotsInAllocation)
-          )
-        );
-      }
+      setActiveCaseId(sc.id);
+      setHeirsInput(nextHeirs);
+      setAssets(nextAssets);
+      setDeductions(nextDeductions);
+      setCurrency(nextCurrency);
+      setSubdivisionState(isolatedSnap);
     },
-    [
-      currentHasMap,
-      selectedTargetScope,
-      subdivisionResult,
-      subdivisionState.blockMetadata,
-      subdivisionState.blockTiers,
-      subdivisionState.includeValidHalfPlotsInAllocation,
-      subdivisionState.isLinkedToEstate,
-      subdivisionState.plotMetadata,
-      subdivisionState.plotTierOverrides,
-      subdivisionState.tierUnitPrices,
-    ]
+    [currency]
   );
 
-  const handleToggleIncludeHalfPlots = useCallback(
-    (include: boolean) => {
-      const shouldAutoLinkGis =
-        currentHasMap &&
-        Boolean(subdivisionResult && subdivisionResult.plots.length > 0) &&
-        selectedTargetScope === 'all_farm' &&
-        !subdivisionState.isLinkedToEstate;
-
-      setSubdivisionState((prev) => ({
-        ...prev,
-        includeValidHalfPlotsInAllocation: include,
-        isLinkedToEstate: shouldAutoLinkGis ? true : prev.isLinkedToEstate,
-        approvalStatus: prev.approvalStatus === 'approved' ? 'under_review' : prev.approvalStatus,
-        auditHistory: [
-          ...prev.auditHistory,
-          createAuditEntry(
-            'auto_proposal',
-            include
-              ? 'Half-Plots (0.5 Plot) waa lagu daray qaybinta dhaxalka.'
-              : 'Half-Plots (0.5 Plot) waa laga reebay qaybinta dhaxalka.'
-          ),
-        ],
-      }));
-
-      if (shouldAutoLinkGis && subdivisionResult) {
-        setAssets((prevAssets) =>
-          syncSubdivisionToEstateAssets(
-            prevAssets,
-            subdivisionResult,
-            subdivisionState.blockTiers,
-            subdivisionState.plotTierOverrides,
-            subdivisionState.tierUnitPrices,
-            subdivisionState.plotMetadata,
-            subdivisionState.blockMetadata,
-            include
-          )
-        );
-      }
+  // Switch cleanly to a saved geographic project and open KHARIIDAD
+  const handleSelectSavedCase = useCallback(
+    (sc: SavedInheritanceCase) => {
+      loadProjectStateOnly(sc);
+      setActiveDestination('khariidad');
+      showToast(
+        `Khariidad La Furay · ${sc.referenceNumber}`,
+        `Waxaa la furay "${sc.caseName}" (${sc.hasMapGeometry ? 'Khariidad leh' : 'Bilaa khariidad'}).`
+      );
     },
-    [
-      currentHasMap,
-      selectedTargetScope,
-      subdivisionResult,
-      subdivisionState.blockMetadata,
-      subdivisionState.blockTiers,
-      subdivisionState.isLinkedToEstate,
-      subdivisionState.plotMetadata,
-      subdivisionState.plotTierOverrides,
-      subdivisionState.tierUnitPrices,
-    ]
+    [loadProjectStateOnly, showToast]
   );
 
-  const handleExportExcel = () => {
-    exportInheritanceToExcel(
-      calculationResult,
-      heirsInput,
-      assets,
-      deductions,
-      currency,
-      linkedLandAllocation,
-      currentHasMap ? subdivisionResult : null,
-      activeCaseMeta
-    );
-  };
+  const handleOpenProjectByIdOnMap = useCallback(
+    (projectId: string) => {
+      const found = savedCases.find((c) => c.id === projectId);
+      if (found) handleSelectSavedCase(found);
+    },
+    [handleSelectSavedCase, savedCases]
+  );
 
-  const handleExportCSV = () => {
-    exportInheritanceToCSV(calculationResult, currency);
-  };
+  const handleOpenProjectInPrintLayout = useCallback(
+    (projectId: string, layoutId?: string) => {
+      const found = savedCases.find((c) => c.id === projectId);
+      if (found && found.id !== activeCaseId) {
+        loadProjectStateOnly(found);
+      }
+      setPendingOpenLayoutId(layoutId || null);
+      setActiveDestination('print_layout');
+    },
+    [activeCaseId, loadProjectStateOnly, savedCases]
+  );
 
-  const handlePrint = () => {
-    setIsCertificateOpen(true);
-    window.setTimeout(() => {
-      window.print();
-    }, 300);
-  };
+  // Create new geographic project from Kayd
+  const handleOpenCreateNewProjectDialog = useCallback(() => {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    setNewProjName(`Mashruuc Beerta #${savedCases.length + 1}`);
+    setNewProjRef(generateUniqueCaseReference(savedCases, todayStr));
+    setNewProjDesc('');
+    setIsNewProjectModalOpen(true);
+  }, [savedCases]);
 
-  const handleSelectPreset = (preset: PresetScenario) => {
-    setSubdivisionState((prev) => ({ ...prev, isLinkedToEstate: false }));
-    setHeirsInput(JSON.parse(JSON.stringify(preset.heirs)));
-    setAssets(JSON.parse(JSON.stringify(preset.assets)));
-    setDeductions(JSON.parse(JSON.stringify(preset.deductions)));
-    showToast(
-      'Tusaale Diyaarsan',
-      `Waxaa lagu raray kiiska ${activeCaseMeta.referenceNumber}: ${preset.titleSomali}`
-    );
-  };
-
-  // Switch cleanly to an existing isolated case (preserving per-case Undo isolation)
-  const handleSelectSavedCase = (sc: SavedInheritanceCase) => {
-    const isolatedSnap = hydrateCaseSubdivisionSnapshot(
-      sc.landSubdivisionSnapshot,
-      sc.hasMapGeometry
-    );
-    const nextHeirs = JSON.parse(JSON.stringify(sc.heirsInput)) as HeirsInput;
-    const nextAssets = JSON.parse(JSON.stringify(sc.assets)) as EstateAssetItem[];
-    const nextDeductions = JSON.parse(JSON.stringify(sc.deductions)) as EstateDeductionItem[];
-    const nextCurrency: Currency = sc.currency || currency;
-
-    skipUndoPushRef.current = true;
-    setUndoHistoriesByCaseId((prev) => {
-      if (prev[sc.id]) return prev;
-      return {
-        ...prev,
-        [sc.id]: createUndoRedoHistory(
-          {
-            caseId: sc.id,
-            heirsInput: nextHeirs,
-            assets: nextAssets,
-            deductions: nextDeductions,
-            currency: nextCurrency,
-            subdivisionState: isolatedSnap,
-          },
-          'Furitaanka Kiiska'
-        ),
-      };
-    });
-
-    setActiveCaseId(sc.id);
-    setHeirsInput(nextHeirs);
-    setAssets(nextAssets);
-    setDeductions(nextDeductions);
-    setCurrency(nextCurrency);
-    setSubdivisionState(isolatedSnap);
-    setActiveDestination('dashboard');
-    setDashboardMode('interactive_map');
-    showToast(
-      `Kiis La Furay · ${sc.referenceNumber}`,
-      `Waxaa la furay "${sc.caseName}" (${sc.hasMapGeometry ? 'Khariidad leh' : 'Bilaa khariidad'}).`
-    );
-  };
-
-  // Create a brand-new isolated case (Mapless by default unless explicitly confirmed!)
-  const handleCreateManagedCase = (params: {
-    caseName: string;
-    referenceNumber: string;
-    caseDate: string;
-    description: string;
-    status: CaseLifecycleStatus;
-    deceasedName: string;
-    explicitlyConfirmedSubdivision: {
-      state: LandSubdivisionState;
-      sourceLabel: string;
-      blocksCount: number;
-      fullPlotsCount: number;
-      validHalfPlotsCount: number;
-      clippedPlotsCount: number;
-    } | null;
-  }): { ok: boolean; errorSomali?: string } => {
+  const handleSubmitCreateNewProject = (e: React.FormEvent) => {
+    e.preventDefault();
+    const todayStr = new Date().toISOString().slice(0, 10);
     const created = createNewManagedCase({
-      caseName: params.caseName,
-      referenceNumber: params.referenceNumber,
-      caseDate: params.caseDate,
-      description: params.description,
-      status: params.status,
-      deceasedName: params.deceasedName,
+      caseName: newProjName.trim() || `Mashruuc Beerta #${savedCases.length + 1}`,
+      referenceNumber:
+        newProjRef.trim() || generateUniqueCaseReference(savedCases, todayStr),
+      caseDate: todayStr,
+      description: newProjDesc.trim(),
+      status: 'cusub',
+      deceasedName: '',
       currency,
       existingCases: savedCases,
-      explicitlyConfirmedSubdivision: params.explicitlyConfirmedSubdivision,
+      explicitlyConfirmedSubdivision: null,
     });
-
     if (created.ok === false) {
-      return { ok: false, errorSomali: created.errorSomali };
+      showToast('Lama Abuurin Mashruuca', created.errorSomali);
+      return;
     }
 
     const rec = created.caseRecord;
@@ -1065,7 +789,7 @@ export default function App() {
           currency,
           subdivisionState: isolatedSub,
         },
-        'Abuurista Kiiska Cusub'
+        'Abuurista Mashruuca'
       ),
     }));
 
@@ -1075,35 +799,187 @@ export default function App() {
     setAssets(nextAssets);
     setDeductions(nextDeductions);
     setSubdivisionState(isolatedSub);
-
+    setIsNewProjectModalOpen(false);
+    setActiveDestination('khariidad');
     showToast(
-      `Kiis Cusub · ${rec.referenceNumber}`,
-      `Kiiska "${rec.caseName}" waa la abuuray (${
-        rec.hasMapGeometry ? 'Khariidad la xaqiijiyey' : 'Bilaa khariidad — madax-bannaan'
-      }).`
+      `Mashruuc Cusub · ${rec.referenceNumber}`,
+      `"${rec.caseName}" waa la abuuray — ku soo shub GeoJSON/KML ama ka bilow khariidadda.`
     );
-    return { ok: true };
   };
 
-  // Quick "Kiis Cusub" action from child views: creates a clean isolated mapless case
-  const handleStartNewIsolatedBlankCase = () => {
-    const todayStr = new Date().toISOString().slice(0, 10);
-    const nextRef = generateUniqueCaseReference(savedCases, todayStr);
-    const seqNum = savedCases.length + 1;
-    handleCreateManagedCase({
-      caseName: `Kiis Dhaxal Cusub #${seqNum}`,
-      referenceNumber: nextRef,
-      caseDate: todayStr,
-      description: '',
-      status: 'cusub',
-      deceasedName: '',
-      explicitlyConfirmedSubdivision: null,
-    });
-    setActiveDestination('list_data');
-    setListDataMode('cases');
-  };
+  // Duplicate existing geographic project independently (no layout duplication)
+  const handleDuplicateProject = useCallback(
+    (projectId: string) => {
+      const source = savedCases.find((c) => c.id === projectId);
+      if (!source) return;
+      const nowIso = new Date().toISOString();
+      const todayStr = nowIso.slice(0, 10);
+      const nextRef = generateUniqueCaseReference(savedCases, todayStr);
+      const clonedSub = source.hasMapGeometry
+        ? cloneSubdivisionStateIsolated(
+            hydrateCaseSubdivisionSnapshot(source.landSubdivisionSnapshot, true)
+          )
+        : createEmptyLandSubdivisionState();
 
-  // Validated Full App Backup Restore handler (supports Merge & Replace modes)
+      const dupRecord: SavedInheritanceCase = {
+        ...JSON.parse(JSON.stringify(source)),
+        id: `case_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        caseName: `${source.caseName} (Nuqul)`,
+        referenceNumber: nextRef,
+        caseDate: todayStr,
+        savedAt: nowIso,
+        updatedAt: nowIso,
+        landSubdivisionSnapshot: clonedSub,
+        changeHistory: [
+          {
+            id: `chg_${Date.now()}_dup`,
+            changedAt: nowIso,
+            fieldSomali: 'Nuqul Mashruuc',
+            previousValue: source.referenceNumber,
+            newValue: nextRef,
+            reason: `Nuqul madax-bannaan oo laga soo sameeyey ${source.caseName}`,
+            caseStatus: source.status,
+          },
+        ],
+      };
+
+      setSavedCases((prev) => [dupRecord, ...prev]);
+      showToast(
+        `Nuqul La Sameeyey · ${nextRef}`,
+        `Mashruuca "${dupRecord.caseName}" waa la nuqulay si madax-bannaan.`
+      );
+    },
+    [savedCases, showToast]
+  );
+
+  // Rename / Edit project metadata from Kayd
+  const handleRenameOrEditProject = useCallback(
+    (
+      projectId: string,
+      updates: { caseName: string; description: string; status: CaseLifecycleStatus }
+    ) => {
+      const nowIso = new Date().toISOString();
+      setSavedCases((prev) =>
+        prev.map((c) =>
+          c.id === projectId
+            ? {
+                ...c,
+                caseName: updates.caseName,
+                description: updates.description,
+                status: updates.status,
+                updatedAt: nowIso,
+              }
+            : c
+        )
+      );
+      showToast('Waa La Cusbooneysiiyey', `Mashruuca "${updates.caseName}" waa la beddelay.`);
+    },
+    [showToast]
+  );
+
+  // Safe per-project delete (never touches other projects; cleans up only linked layouts)
+  const handleDeleteSavedCase = useCallback(
+    (id: string) => {
+      setUndoHistoriesByCaseId((prev) => {
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+
+      setAllPrintLayouts((prev) => deleteLayoutsForProject(prev, id));
+
+      const remaining = savedCases.filter((c) => c.id !== id);
+      if (remaining.length === 0) {
+        const todayStr = new Date().toISOString().slice(0, 10);
+        const fallback = createNewManagedCase({
+          caseName: 'Mashruuc Beerta Cusub #1',
+          referenceNumber: generateUniqueCaseReference([], todayStr),
+          caseDate: todayStr,
+          status: 'cusub',
+          currency,
+          existingCases: [],
+          explicitlyConfirmedSubdivision: null,
+        });
+        if (fallback.ok) {
+          const emptySub = createEmptyLandSubdivisionState();
+          skipUndoPushRef.current = true;
+          setUndoHistoriesByCaseId({
+            [fallback.caseRecord.id]: createUndoRedoHistory(
+              {
+                caseId: fallback.caseRecord.id,
+                heirsInput: JSON.parse(JSON.stringify(fallback.caseRecord.heirsInput)),
+                assets: JSON.parse(JSON.stringify(fallback.caseRecord.assets)),
+                deductions: JSON.parse(JSON.stringify(fallback.caseRecord.deductions)),
+                currency,
+                subdivisionState: emptySub,
+              },
+              'Bilowga Mashruuca'
+            ),
+          });
+          setSavedCases([fallback.caseRecord]);
+          setActiveCaseId(fallback.caseRecord.id);
+          setHeirsInput(JSON.parse(JSON.stringify(fallback.caseRecord.heirsInput)));
+          setAssets(JSON.parse(JSON.stringify(fallback.caseRecord.assets)));
+          setDeductions(JSON.parse(JSON.stringify(fallback.caseRecord.deductions)));
+          setSubdivisionState(emptySub);
+        }
+      } else {
+        setSavedCases(remaining);
+        if (id === activeCaseId) {
+          const nextActive = remaining[0];
+          const nextSub = hydrateCaseSubdivisionSnapshot(
+            nextActive.landSubdivisionSnapshot,
+            nextActive.hasMapGeometry
+          );
+          skipUndoPushRef.current = true;
+          setActiveCaseId(nextActive.id);
+          setHeirsInput(JSON.parse(JSON.stringify(nextActive.heirsInput)));
+          setAssets(JSON.parse(JSON.stringify(nextActive.assets)));
+          setDeductions(JSON.parse(JSON.stringify(nextActive.deductions)));
+          if (nextActive.currency) setCurrency(nextActive.currency);
+          setSubdivisionState(nextSub);
+        }
+      }
+      showToast(
+        'Mashruuca Waa La Tirtiray',
+        'Mashruucii la doortay iyo layouts-kiisii si ammaan ah ayaa loo tirtiray.'
+      );
+    },
+    [activeCaseId, currency, savedCases, showToast]
+  );
+
+  // Isolated Print Layout management from Kayd Details view (never deletes parent project)
+  const handleDuplicateLayoutFromKayd = useCallback(
+    (layoutId: string) => {
+      setAllPrintLayouts((prev) => {
+        const res = duplicatePrintLayout(prev, layoutId);
+        return res ? res.nextLayouts : prev;
+      });
+      showToast('Layout Waa La Nuqulay', 'Nuqul cusub oo Print Layout ah waa la abuuray.');
+    },
+    [showToast]
+  );
+
+  const handleRenameLayoutFromKayd = useCallback(
+    (layoutId: string, newName: string) => {
+      setAllPrintLayouts((prev) => renamePrintLayout(prev, layoutId, newName));
+      showToast('Magaca Waa La Beddelay', `Magaca layout-ka waxaa loo beddelay "${newName}".`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteLayoutFromKayd = useCallback(
+    (layoutId: string) => {
+      setAllPrintLayouts((prev) => deletePrintLayout(prev, layoutId));
+      showToast(
+        'Layout Waa La Tirtiray',
+        'Print Layout-ka oo keliya ayaa la tirtiray — khariidadda mashruucu waa badbaado.'
+      );
+    },
+    [showToast]
+  );
+
+  // Validated Full App Backup Restore handler (Merge & Replace)
   const handleConfirmBackupRestore = (payload: {
     hydratedCases: SavedInheritanceCase[];
     activeCaseId: string;
@@ -1116,9 +992,7 @@ export default function App() {
       restoreMode === 'merge'
         ? (() => {
             const byIdOrRef = new globalThis.Map<string, SavedInheritanceCase>();
-            savedCases.forEach((existing) => {
-              byIdOrRef.set(existing.id, existing);
-            });
+            savedCases.forEach((existing) => byIdOrRef.set(existing.id, existing));
             payload.hydratedCases.forEach((incoming) => {
               const existingMatch = Array.from(byIdOrRef.values()).find(
                 (ex) =>
@@ -1176,300 +1050,15 @@ export default function App() {
     setDeductions(nextDeductions);
     setCurrency(nextCurrency);
     setSubdivisionState(restoredSub);
-    setActiveDestination('dashboard');
-    setDashboardMode('interactive_map');
+    setActiveDestination('khariidad');
 
     showToast(
-      restoreMode === 'merge'
-        ? 'Kiisaskii Waa Lagu Biiriyey'
-        : 'Backup-kii Waa La Soo Celiyey',
-      restoreMode === 'merge'
-        ? `${payload.preview.casesCount} kiis ayaa lagu daray diiwaankaaga (Wadarta hadda: ${nextSavedCases.length} kiis).`
-        : `Waxaa si ammaan ah loo soo celiyey ${payload.preview.casesCount} kiis (Kiiska firfircoon: ${targetCase.referenceNumber}).`
+      restoreMode === 'merge' ? 'Mashaariicda Waa Lagu Biiriyey' : 'Backup-kii Waa La Soo Celiyey',
+      `${payload.preview.casesCount} mashruuc ayaa la soo celiyey (${targetCase.referenceNumber}).`
     );
   };
 
-  // Save/checkpoint active case & record structured change history
-  const handleSaveCurrentCase = () => {
-    if (!activeCase) {
-      handleStartNewIsolatedBlankCase();
-      return;
-    }
-    const nowIso = new Date().toISOString();
-    const heirCountNow = calculationResult.heirShares.reduce((sum, h) => sum + h.count, 0);
-    const mapLabelNow = currentHasMap
-      ? subdivisionState.boundaryFileName ||
-        activeCase.linkedGeometrySourceLabel ||
-        'Khariidad ku xidhan'
-      : 'Khariidad ma laha';
-
-    const logEntries = buildCaseChangeEntries({
-      prevCase: activeCase,
-      nextMeta: {
-        caseName: activeCase.caseName,
-        caseDate: activeCase.caseDate,
-        description: activeCase.description || '',
-        status: activeCase.status,
-      },
-      nextHeirCount: heirCountNow,
-      nextNetEstateUSD: calculationResult.netDistributableEstateUSD,
-      nextHasMap: currentHasMap,
-      nextMapLabel: mapLabelNow,
-      subdivisionResult: currentHasMap ? subdivisionResult : null,
-      reason: 'Kaydin toos ah oo xogta kiiska ah',
-    });
-
-    setSavedCases((prev) =>
-      prev.map((c) =>
-        c.id === activeCase.id
-          ? {
-              ...c,
-              updatedAt: nowIso,
-              changeHistory: [...logEntries, ...(c.changeHistory || [])].slice(0, 100),
-            }
-          : c
-      )
-    );
-
-    showToast(
-      `Kiiska Waa La Kaydiyey · ${activeCase.referenceNumber}`,
-      `Isbeddellada kiiska "${activeCase.caseName}" waa la diiwaangeliyey.`
-    );
-  };
-
-  const handleSaveActiveCaseMetadataUpdates = (params: {
-    caseName: string;
-    caseDate: string;
-    description: string;
-    status: CaseLifecycleStatus;
-    changeReason?: string;
-  }) => {
-    if (!activeCase) return;
-    const nowIso = new Date().toISOString();
-    const heirCountNow = calculationResult.heirShares.reduce((sum, h) => sum + h.count, 0);
-    const mapLabelNow = currentHasMap
-      ? subdivisionState.boundaryFileName ||
-        activeCase.linkedGeometrySourceLabel ||
-        'Khariidad ku xidhan'
-      : 'Khariidad ma laha';
-
-    const logEntries = buildCaseChangeEntries({
-      prevCase: activeCase,
-      nextMeta: {
-        caseName: params.caseName,
-        caseDate: params.caseDate,
-        description: params.description,
-        status: params.status,
-      },
-      nextHeirCount: heirCountNow,
-      nextNetEstateUSD: calculationResult.netDistributableEstateUSD,
-      nextHasMap: currentHasMap,
-      nextMapLabel: mapLabelNow,
-      subdivisionResult: currentHasMap ? subdivisionResult : null,
-      reason: params.changeReason,
-    });
-
-    setSavedCases((prev) =>
-      prev.map((c) =>
-        c.id === activeCase.id
-          ? {
-              ...c,
-              caseName: params.caseName,
-              caseDate: params.caseDate,
-              description: params.description,
-              status: params.status,
-              updatedAt: nowIso,
-              changeHistory: [...logEntries, ...(c.changeHistory || [])].slice(0, 100),
-            }
-          : c
-      )
-    );
-
-    showToast(
-      'Xogta Kiiska Waa La Cusbooneysiiyey',
-      `${activeCase.referenceNumber} · ${params.caseName} (${CASE_STATUS_METADATA[params.status].labelSomali}).`
-    );
-  };
-
-  const handleCloseCaseStatus = (caseId: string, reason?: string) => {
-    const nowIso = new Date().toISOString();
-    setSavedCases((prev) =>
-      prev.map((c) => {
-        if (c.id !== caseId) return c;
-        const closeEntry = {
-          id: `chg_${Date.now()}_close`,
-          changedAt: nowIso,
-          fieldSomali: 'Xaaladda Kiiska',
-          previousValue: CASE_STATUS_METADATA[c.status].labelSomali,
-          newValue: CASE_STATUS_METADATA.la_xidhay.labelSomali,
-          reason: reason || 'Kiiska si rasmi ah ayaa loo xidhay.',
-          caseStatus: 'la_xidhay' as CaseLifecycleStatus,
-        };
-        return {
-          ...c,
-          status: 'la_xidhay',
-          updatedAt: nowIso,
-          changeHistory: [closeEntry, ...(c.changeHistory || [])].slice(0, 100),
-        };
-      })
-    );
-    showToast('Kiiska Waa La Xidhay', 'Xaaladda kiisku hadda waa "La xidhay".');
-  };
-
-  // Safe per-case delete: never deletes another case's geometry or data
-  const handleDeleteSavedCase = (id: string) => {
-    setUndoHistoriesByCaseId((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-
-    const remaining = savedCases.filter((c) => c.id !== id);
-    if (remaining.length === 0) {
-      const todayStr = new Date().toISOString().slice(0, 10);
-      const fallback = createNewManagedCase({
-        caseName: 'Kiis Dhaxal Cusub #1',
-        referenceNumber: generateUniqueCaseReference([], todayStr),
-        caseDate: todayStr,
-        status: 'cusub',
-        currency,
-        existingCases: [],
-        explicitlyConfirmedSubdivision: null,
-      });
-      if (fallback.ok) {
-        const emptySub = createEmptyLandSubdivisionState();
-        skipUndoPushRef.current = true;
-        setUndoHistoriesByCaseId({
-          [fallback.caseRecord.id]: createUndoRedoHistory(
-            {
-              caseId: fallback.caseRecord.id,
-              heirsInput: JSON.parse(JSON.stringify(fallback.caseRecord.heirsInput)),
-              assets: JSON.parse(JSON.stringify(fallback.caseRecord.assets)),
-              deductions: JSON.parse(JSON.stringify(fallback.caseRecord.deductions)),
-              currency,
-              subdivisionState: emptySub,
-            },
-            'Bilowga Kiiska'
-          ),
-        });
-        setSavedCases([fallback.caseRecord]);
-        setActiveCaseId(fallback.caseRecord.id);
-        setHeirsInput(JSON.parse(JSON.stringify(fallback.caseRecord.heirsInput)));
-        setAssets(JSON.parse(JSON.stringify(fallback.caseRecord.assets)));
-        setDeductions(JSON.parse(JSON.stringify(fallback.caseRecord.deductions)));
-        setSubdivisionState(emptySub);
-      }
-    } else {
-      setSavedCases(remaining);
-      if (id === activeCaseId) {
-        const nextActive = remaining[0];
-        const nextSub = hydrateCaseSubdivisionSnapshot(
-          nextActive.landSubdivisionSnapshot,
-          nextActive.hasMapGeometry
-        );
-        skipUndoPushRef.current = true;
-        setActiveCaseId(nextActive.id);
-        setHeirsInput(JSON.parse(JSON.stringify(nextActive.heirsInput)));
-        setAssets(JSON.parse(JSON.stringify(nextActive.assets)));
-        setDeductions(JSON.parse(JSON.stringify(nextActive.deductions)));
-        if (nextActive.currency) setCurrency(nextActive.currency);
-        setSubdivisionState(nextSub);
-      }
-    }
-    showToast(
-      'Kiiska Waa La Tirtiray',
-      'Kiiskii la doortay oo keliya ayaa si ammaan ah loo saaray.'
-    );
-  };
-
-  // Explicit user-confirmed reuse of geometry from another saved case
-  const handleExplicitLinkGeometryFromCase = (sourceCase: SavedInheritanceCase) => {
-    if (!sourceCase.landSubdivisionSnapshot || !sourceCase.hasMapGeometry) return;
-    const cloned = cloneSubdivisionStateIsolated(
-      hydrateCaseSubdivisionSnapshot(sourceCase.landSubdivisionSnapshot, sourceCase.hasMapGeometry)
-    );
-    cloned.manualPlotHeirOverrides = {};
-    cloned.isLinkedToEstate = false;
-    cloned.approvalStatus = 'draft_proposal';
-    cloned.approvedBy = undefined;
-    cloned.approvedAt = undefined;
-    cloned.boundaryFileName = `${
-      sourceCase.linkedGeometrySourceLabel || cloned.boundaryFileName || 'Khariidad'
-    } (Nuqul ka yimid ${sourceCase.referenceNumber})`;
-    cloned.auditHistory = [
-      createAuditEntry(
-        'geojson_import',
-        `Geometry si cad loo xaqiijiyey ayaa laga soo nuqulay kiiska ${sourceCase.referenceNumber} (${sourceCase.caseName}).`
-      ),
-      ...(cloned.auditHistory || []),
-    ];
-
-    setSubdivisionState(cloned);
-
-    if (activeCase) {
-      const nowIso = new Date().toISOString();
-      setSavedCases((prev) =>
-        prev.map((c) =>
-          c.id === activeCase.id
-            ? {
-                ...c,
-                updatedAt: nowIso,
-                changeHistory: [
-                  {
-                    id: `chg_${Date.now()}_geom`,
-                    changedAt: nowIso,
-                    fieldSomali: 'Khariidadda Ku Xidhan',
-                    previousValue: c.hasMapGeometry
-                      ? c.linkedGeometrySourceLabel || 'Khariidad'
-                      : 'Khariidad ma laha',
-                    newValue: `Nuqul madax-bannaan oo laga soo qaatay ${sourceCase.referenceNumber}`,
-                    reason:
-                      'Isticmaaluhu si cad ayuu u doortay una xaqiijiyey dib-u-adeegsiga geometry-ga.',
-                    caseStatus: c.status,
-                  },
-                  ...(c.changeHistory || []),
-                ].slice(0, 100),
-              }
-            : c
-        )
-      );
-    }
-
-    showToast(
-      'Geometry Si Cad Loo Xaqiijiyey Waa La Xidhay',
-      `Nuqul madax-bannaan oo ka yimid ${sourceCase.referenceNumber} ayaa lagu xidhay ${activeCaseMeta.referenceNumber}.`
-    );
-  };
-
-  // Reset only current case's calculator inputs (preserving case identity & reference number)
-  const handleResetCurrentCaseInputs = () => {
-    setSubdivisionState((prev) => ({
-      ...prev,
-      isLinkedToEstate: false,
-      manualPlotHeirOverrides: {},
-      approvalStatus: 'draft_proposal',
-      approvedBy: undefined,
-      approvedAt: undefined,
-    }));
-    setHeirsInput({ ...EMPTY_HEIRS_INPUT, heirNames: {} });
-    setAssets([
-      {
-        id: 'quick_money_1',
-        category: 'cash',
-        title: 'Wadarta Lacagta Dhaxalka',
-        quantity: 1,
-        unit: currency,
-        estimatedValueUSD: 0,
-      },
-    ]);
-    setDeductions([]);
-    showToast(
-      'Xogta Kiiska Hadda Waa La Nadiifiyey',
-      `Foomka kiiska ${activeCaseMeta.referenceNumber} dib ayaa loo bilaabay.`
-    );
-  };
-
-  // Explicit user-confirmed Sample Farm load (mirrors `useSample()` in Naqshadeeyaha_Blocks_Plots_v2.html)
+  // GIS Workspace Upload & Sample Handlers
   const handleLoadSampleFarmForActiveCase = () => {
     setSubdivisionState((prev) => {
       const next = applyHtmlUseSample(prev);
@@ -1477,7 +1066,7 @@ export default function App() {
       next.auditHistory = [
         createAuditEntry(
           'geojson_import',
-          `Xogta tusaalaha (Beerta xuduudka + Block tusaale) ayaa lagu raray kiiska ${activeCaseMeta.referenceNumber}.`
+          `Xogta tusaalaha (Beerta xuduudka + Block tusaale) ayaa lagu raray mashruuca ${activeCaseMeta.referenceNumber}.`
         ),
         ...(next.auditHistory || []).slice(0, 49),
       ];
@@ -1489,7 +1078,6 @@ export default function App() {
     );
   };
 
-  // Direct HTML-style 3-slot GeoJSON / KML import (`Slot 'B'` = Xuduudka, `Slot 'S'` = Block tusaale, `Slot 'A'` = Aag gaar ah)
   const handleHtmlGeoJsonSlotUpload = async (file: File, slot: HtmlGeoJsonSlot) => {
     if (!file) return;
     try {
@@ -1544,7 +1132,6 @@ export default function App() {
     }));
   };
 
-  // Multi-file or single-file GeoJSON / KML / KMZ upload from Dashboard / Dropzone:
   const handleGeoJsonFilesUploadFromDashboard = async (files: File[]) => {
     if (!files || files.length === 0) return;
 
@@ -1707,7 +1294,6 @@ export default function App() {
     void handleHtmlGeoJsonSlotUpload(file, 'B');
   };
 
-  const currentHeirCount = calculationResult.heirShares.reduce((s, h) => s + h.count, 0);
   const unifiedFarmMetrics = useMemo(
     () => computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, currentHasMap),
     [subdivisionState, subdivisionResult, currentHasMap]
@@ -1716,40 +1302,29 @@ export default function App() {
   const currentHalfPlotsCount = unifiedFarmMetrics.halfPlotsCount;
 
   const sectionTitle =
-    activeDestination === 'dashboard'
+    activeDestination === 'khariidad'
       ? 'Khariidadda Beerta'
-      : activeDestination === 'calculate'
-      ? 'Dhaxal Xisaabinta'
-      : activeDestination === 'cad_designer'
-      ? 'CAD Studio Design'
-      : activeDestination === 'list_data'
-      ? 'Xogta, Kiisaska & Settings'
-      : 'Soo saar & Daabacaad';
+      : activeDestination === 'print_layout'
+      ? 'Print Layout Designer'
+      : 'Kaydka Khariidadaha';
 
   const sectionSubtitle =
-    activeDestination === 'dashboard'
-      ? 'Muuqaalka Khariidadda & Soo Gelinta Faylka'
-      : activeDestination === 'calculate'
-      ? `${activeCaseMeta.referenceNumber} · Xisaabinta Faraa'idka`
-      : activeDestination === 'cad_designer'
-      ? 'Naqshadeynta & Qaybinta Dhulka'
-      : activeDestination === 'list_data'
-      ? `${savedCases.length} Kiis · Diiwaan · Settings · Export`
-      : `${currentPlotsCount} Buuxa · ${currentHalfPlotsCount} Half`;
+    activeDestination === 'khariidad'
+      ? 'Blocks, Plots, Xuduudaha & Cabbirka'
+      : activeDestination === 'print_layout'
+      ? 'WYSIWYG Cartographic Document Studio'
+      : `${savedCases.length} Mashruuc · ${allPrintLayouts.length} Layout`;
 
-  // SCREEN 1: FULL-SCREEN WELCOME / SPLASH VIEW
   if (showWelcomeSplash) {
     return (
       <WelcomeSplashView
         savedCasesCount={savedCases.length}
         plotsCount={currentPlotsCount}
-        onStart={() => handleDismissWelcomeSplash('dashboard')}
-        onOpenCalculatorDirectly={() => handleDismissWelcomeSplash('calculate')}
+        onStart={() => handleDismissWelcomeSplash('khariidad')}
+        onOpenPrintLayout={() => handleDismissWelcomeSplash('print_layout')}
       />
     );
   }
-
-  const isFullBleedMapActive = activeDestination === 'dashboard';
 
   return (
     <div
@@ -1765,7 +1340,7 @@ export default function App() {
         <div
           className={`fixed top-16 ${
             isApkMobileMode ? '' : 'lg:top-5 '
-          }right-4 z-50 max-w-sm w-[calc(100%-2rem)] bg-[#111b2e] border border-[#223250] rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 no-print`}
+          }right-4 z-[1200] max-w-sm w-[calc(100%-2rem)] bg-[#111b2e] border border-[#223250] rounded-2xl shadow-2xl p-3.5 flex items-start gap-3 no-print`}
         >
           <div className="w-8 h-8 rounded-xl bg-[#22c55e]/15 text-[#22c55e] flex items-center justify-center shrink-0">
             <CheckCircle2 className="w-4 h-4" />
@@ -1785,82 +1360,69 @@ export default function App() {
         </div>
       )}
 
-      {/* SCREEN 3: SLIDE-OVER MOBILE DRAWER + DESKTOP RAIL */}
+      {/* SLIDE-OVER MOBILE DRAWER + DESKTOP RAIL (ONLY 3 DESTINATIONS) */}
       <NavigationDrawer
         isOpen={isDrawerOpen}
         activeDestination={activeDestination}
-        dashboardSubMode={dashboardMode}
         activeCase={activeCase}
         savedCasesCount={savedCases.length}
+        printLayoutsCount={allPrintLayouts.length}
         currentPlotsCount={currentPlotsCount}
         currentHalfPlotsCount={currentHalfPlotsCount}
         currentBoundaryAreaSqM={unifiedFarmMetrics.boundaryAreaSqM}
         currentAllPlotsAreaSqM={unifiedFarmMetrics.allPlotsAreaSqM}
         currentHasMap={currentHasMap}
-        currency={currency}
         onClose={() => setIsDrawerOpen(false)}
         onSelectDestination={(dest) => {
+          if (dest !== 'print_layout') setPendingOpenLayoutId(null);
           setActiveDestination(dest);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
-        onSelectDashboardSubMode={(mode) => {
-          setDashboardMode(mode);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        onChangeCurrency={setCurrency}
         onOpenQuickCasesModal={() => setIsSavedCasesOpen(true)}
-        onOpenPresetsModal={() => setIsPresetsOpen(true)}
-        onOpenQuranicModal={() => setIsQuranicOpen(true)}
         onOpenBackupRestoreModal={() => setIsBackupRestoreOpen(true)}
-        onOpenExportModal={() => setIsExportModalOpen(true)}
         onOpenWelcomeSplash={() => setShowWelcomeSplash(true)}
         isApkMobileMode={isApkMobileMode}
       />
 
       {/* MAIN WORKSPACE COLUMN */}
-      <div
-        className={`flex-1 flex flex-col min-w-0 ${
-          isCertificateOpen || cartoPdfModal.isOpen ? 'no-print' : ''
-        }`}
-      >
+      <div className="flex-1 flex flex-col min-w-0">
         <MobileTopAppBar
           activeDestination={activeDestination}
           sectionTitle={sectionTitle}
           sectionSubtitle={sectionSubtitle}
           caseReference={activeCaseMeta.referenceNumber}
-          caseName={activeCaseMeta.caseName}
-          caseStatusLabel={activeCaseMeta.caseStatus || 'Socda'}
           canUndo={canUndo}
           canRedo={canRedo}
           undoLabel={activeUndoHistory?.present.actionLabelSomali}
           redoLabel={activeUndoHistory?.future[0]?.actionLabelSomali}
-          currency={currency}
-          showBackButton={activeDestination === 'calculate' && calculateMode === 'results'}
-          onBack={() => setCalculateMode('calculator')}
           onOpenDrawer={() => setIsDrawerOpen(true)}
           onOpenWelcomeSplash={() => setShowWelcomeSplash(true)}
           onUndo={handleUndo}
           onRedo={handleRedo}
-          onChangeCurrency={setCurrency}
-          onOpenExportModal={() => setIsExportModalOpen(true)}
           onOpenBackupRestore={() => setIsBackupRestoreOpen(true)}
+          onOpenPrintLayout={() => {
+            setPendingOpenLayoutId(null);
+            setActiveDestination('print_layout');
+          }}
           isApkMobileMode={isApkMobileMode}
         />
 
-        {/* Main Workspace Content */}
+        {/* MAIN CONTENT AREA */}
         <main
           className={
-            isFullBleedMapActive
+            activeDestination === 'khariidad'
               ? isApkMobileMode
                 ? 'flex-1 w-full min-w-0 max-w-full relative pb-16'
                 : 'flex-1 w-full min-w-0 max-w-full relative pb-16 lg:pb-0'
+              : activeDestination === 'print_layout'
+              ? 'flex-1 w-full min-w-0 max-w-full relative overflow-hidden'
               : isApkMobileMode
-              ? 'flex-1 w-full min-w-0 max-w-2xl mx-auto px-3 py-3 pb-24'
+              ? 'flex-1 w-full min-w-0 max-w-3xl mx-auto px-3 py-3 pb-24'
               : 'flex-1 w-full min-w-0 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-4 sm:py-5 pb-24 lg:pb-10'
           }
         >
-          {/* 1. SCREEN 2: INTERACTIVE GIS MAP DASHBOARD (Pure Map + Labels + Import) */}
-          {activeDestination === 'dashboard' && (
+          {/* SECTION 1: KHARIIDAD — MAIN GIS WORKSPACE */}
+          {activeDestination === 'khariidad' && (
             <InteractiveGisMapDashboard
               activeCaseId={activeCaseId}
               currentHasMap={currentHasMap}
@@ -1878,362 +1440,162 @@ export default function App() {
               onSelectBoundaryIndex={handleSelectBoundaryIndex}
               onSelectSampleIndex={handleSelectSampleIndex}
               onUpdateSubdivisionState={setSubdivisionState}
-              onOpenCartographicPdfModal={(mode) =>
-                setCartoPdfModal({ isOpen: true, mode })
-              }
-              onOpenAdvancedCadStudio={() => setActiveDestination('cad_designer')}
-              onOpenPlotInListData={(plotId) => {
-                setMapInspectedPlotId(plotId);
-                setActiveDestination('list_data');
-                setListDataMode('plots');
+              onOpenPrintLayout={() => {
+                setPendingOpenLayoutId(null);
+                setActiveDestination('print_layout');
               }}
-              onProceedToCalculateWithSelection={(scope) => {
-                setSelectedTargetScope(scope);
-                if (
-                  !subdivisionState.isLinkedToEstate &&
-                  subdivisionResult &&
-                  subdivisionResult.plots.length > 0
-                ) {
-                  handleSyncAndLinkSubdivisionToEstate();
-                }
-                setActiveDestination('calculate');
-                setCalculateMode('calculator');
-              }}
-              onVisiblePlotsChange={handleVisiblePlotsChange}
               hasExternalOverlayOpen={Boolean(
-                isDrawerOpen ||
-                  isExportModalOpen ||
-                  cartoPdfModal.isOpen ||
-                  isBackupRestoreOpen ||
-                  isHeirConfigOpen ||
-                  isAssetsConfigOpen ||
-                  isPresetsOpen ||
-                  isCertificateOpen ||
-                  isQuranicOpen ||
-                  isSavedCasesOpen
+                isDrawerOpen || isBackupRestoreOpen || isSavedCasesOpen || isNewProjectModalOpen
               )}
               onNotify={showToast}
             />
           )}
 
-          {/* 2. SCREEN 3: ENGINEERING CAD STUDIO & SUBDIVISION (Qaybinta Dhulka & Naqshada) */}
-          {activeDestination === 'cad_designer' && (
-            <BlocksAndPlotsDesignerView
-              subdivisionState={subdivisionState}
-              subdivisionResult={subdivisionResult}
-              fairAllocation={fairLandAllocation}
-              currency={currency}
-              activeCaseMeta={activeCaseMeta}
-              savedCasesForGeometryLink={savedCases.filter(
-                (c) => c.id !== activeCaseId && c.hasMapGeometry
-              )}
-              onExplicitLinkGeometryFromCase={handleExplicitLinkGeometryFromCase}
-              onSelectBoundaryIndex={handleSelectBoundaryIndex}
-              onSelectSampleIndex={handleSelectSampleIndex}
-              onUpdateSubdivisionState={setSubdivisionState}
-              onSyncAndLinkToEstate={handleSyncAndLinkSubdivisionToEstate}
-              onNavigateToCalculator={() => navigateLegacyTab('calculator')}
-              onBackToInteractiveMap={() => setActiveDestination('dashboard')}
+          {/* SECTION 2: PRINT LAYOUT — WYSIWYG QGIS-INSPIRED CARTOGRAPHIC DESIGNER */}
+          {activeDestination === 'print_layout' && (
+            <PrintLayoutDesignerView
+              activeCaseId={activeCaseId}
+              savedCases={savedCases}
+              liveSubdivisionState={subdivisionState}
+              liveSubdivisionResult={subdivisionResult}
+              allPrintLayouts={allPrintLayouts}
+              initialLayoutIdToOpen={pendingOpenLayoutId}
+              onUpdateAllPrintLayouts={handleUpdateAllPrintLayouts}
               onNotify={showToast}
               isApkMobileMode={isApkMobileMode}
             />
           )}
 
-          {/* 1C. CASE OVERVIEW DASHBOARD */}
-          {activeDestination === 'dashboard' && dashboardMode === 'overview' && (
-            <DashboardView
-              assets={assets}
-              result={calculationResult}
-              heirsInput={heirsInput}
-              currency={currency}
+          {/* SECTION 3: KAYD — CENTRALIZED SAVED MAPS & LAYOUTS LIBRARY */}
+          {activeDestination === 'kayd' && (
+            <KaydSavedMapsView
               savedCases={savedCases}
-              activeCase={activeCase}
-              linkedLandAllocation={linkedLandAllocation}
-              onUpdateHeirsInput={setHeirsInput}
-              onNavigateTab={(tab) => navigateLegacyTab(tab as LegacyTab)}
-              onStartNewBlankCase={handleStartNewIsolatedBlankCase}
-              onOpenAssetsModal={() => setIsAssetsConfigOpen(true)}
-              onOpenPresetsModal={() => setIsPresetsOpen(true)}
-              onOpenQuranicModal={() => setIsQuranicOpen(true)}
-              onPrintCertificate={() => setIsCertificateOpen(true)}
-              onExportExcel={handleExportExcel}
-              onSelectSavedCase={handleSelectSavedCase}
-              onDeleteSavedCase={handleDeleteSavedCase}
-            />
-          )}
-
-          {/* 2. SCREEN 5: CALCULATE DHAXALKA DESTINATION */}
-          {activeDestination === 'calculate' && calculateMode === 'calculator' && (
-            <SimpleApkCalculatorView
-              heirsInput={heirsInput}
-              assets={assets}
-              deductions={deductions}
-              currency={currency}
-              subdivisionResult={currentHasMap ? subdivisionResult : null}
-              currentHasMap={currentHasMap}
-              onChangeCurrency={setCurrency}
-              onUpdateHeirs={setHeirsInput}
-              onUpdateAssets={(nextAssets) => {
-                const stillHasGis = nextAssets.some((a) => a.id.startsWith('gis_subdivision_'));
-                if (!stillHasGis && subdivisionState.isLinkedToEstate) {
-                  setSubdivisionState((prev) => ({ ...prev, isLinkedToEstate: false }));
-                }
-                setAssets(nextAssets);
-              }}
-              onUpdateDeductions={setDeductions}
-              onOpenDetailedAssetsModal={() => setIsAssetsConfigOpen(true)}
-              onCalculateAndViewResults={() => navigateLegacyTab('results')}
-              onSaveCaseRecord={handleSaveCurrentCase}
-              onClearCase={handleResetCurrentCaseInputs}
-            />
-          )}
-
-          {activeDestination === 'calculate' && calculateMode === 'results' && (
-            <ApkResultsAndNamesView
-              assets={assets}
-              result={calculationResult}
-              heirsInput={heirsInput}
-              currency={currency}
-              onUpdateHeirsInput={setHeirsInput}
-              onBackToCalculator={() => navigateLegacyTab('calculator')}
-              onOpenAssetsModal={() => setIsAssetsConfigOpen(true)}
-              onSaveCaseRecord={handleSaveCurrentCase}
-              onPrintCertificate={() => setIsCertificateOpen(true)}
-              onExportExcel={handleExportExcel}
-            />
-          )}
-
-          {/* 3. SCREEN 7 & SCREEN 8: QAYBTA 4 — XOGTA, KIISASKA, SETTINGS & EXPORT */}
-          {activeDestination === 'list_data' && (
-            <ListDataView
-              activeCategory={listDataMode}
-              onChangeCategory={setListDataMode}
-              savedCases={savedCases}
-              activeCase={activeCase}
-              activeCaseMeta={activeCaseMeta}
-              heirsInput={heirsInput}
-              assets={assets}
-              deductions={deductions}
-              result={calculationResult}
-              currency={currency}
-              currentHasMap={currentHasMap}
-              subdivisionState={subdivisionState}
-              subdivisionResult={subdivisionResult}
-              fairLandAllocation={fairLandAllocation}
-              visibleCount={
-                mapVisibleStats.totalCount > 0 ? mapVisibleStats.visibleCount : currentPlotsCount
-              }
-              totalCount={
-                mapVisibleStats.totalCount > 0 ? mapVisibleStats.totalCount : currentPlotsCount
-              }
-              visiblePlotIds={mapVisibleStats.visibleIds}
-              onUpdateHeirsInput={setHeirsInput}
-              onChangeCurrency={setCurrency}
-              onChangeAllocationMode={handleChangeLandAllocationMode}
-              onToggleIncludeHalfPlots={handleToggleIncludeHalfPlots}
-              onToggleNonAdjacentBlocks={(enforce) => {
-                setSubdivisionState((prev) => ({
-                  ...prev,
-                  enforceNonAdjacentBlocks: enforce,
-                  approvalStatus:
-                    prev.approvalStatus === 'approved' ? 'under_review' : prev.approvalStatus,
-                  auditHistory: [
-                    ...(prev.auditHistory || []),
-                    createAuditEntry(
-                      'auto_proposal',
-                      enforce
-                        ? 'Kala-fogaynta Block-yada (Non-Adjacent) waa la shiday.'
-                        : 'Kala-fogaynta Block-yada (Non-Adjacent) waa la damiyey.'
-                    ),
-                  ],
-                }));
-              }}
-              onRestoreCanonicalDimensions={() => {
-                setSubdivisionState((prev) => ({
-                  ...prev,
-                  params: {
-                    ...prev.params,
-                    L: DEFAULT_SUBDIVISION_PARAMS.L,
-                    W: DEFAULT_SUBDIVISION_PARAMS.W,
-                    pw: DEFAULT_SUBDIVISION_PARAMS.pw,
-                    pd: DEFAULT_SUBDIVISION_PARAMS.pd,
-                    rU: DEFAULT_SUBDIVISION_PARAMS.rU,
-                    rV: DEFAULT_SUBDIVISION_PARAMS.rV,
-                    linkRoads: true,
-                  },
-                  approvalStatus:
-                    prev.approvalStatus === 'approved' ? 'under_review' : prev.approvalStatus,
-                  auditHistory: [
-                    ...(prev.auditHistory || []),
-                    createAuditEntry(
-                      'metadata_update',
-                      'Cabirrada rasmiga ah (Block 90×48m · Waddo 15m · Plot 18×24m) waa la soo celiyey.'
-                    ),
-                  ],
-                }));
-                showToast(
-                  'Halbeegga Rasmiga ah Waa La Soo Celiyey',
-                  'Block 90×48m · Waddo 15m · Plot 18×24m waa la dejiyey.'
-                );
-              }}
-              onCompactAuditLogs={() => {
-                setSubdivisionState((prev) => ({
-                  ...prev,
-                  auditHistory: (prev.auditHistory || []).slice(-10),
-                  halfPlotValidationHistory: (prev.halfPlotValidationHistory || []).slice(-5),
-                }));
-                setSavedCases((prev) =>
-                  prev.map((c) => ({
-                    ...c,
-                    changeHistory: (c.changeHistory || []).slice(0, 15),
-                  }))
-                );
-                showToast(
-                  'Taariikhda Kaydka Waa La Koobay',
-                  'Diiwaannada hore waa la koobay iyadoo xogta muhiimka ah la ilaaliyey.'
-                );
-              }}
-              onResetCurrentCaseInputs={handleResetCurrentCaseInputs}
+              activeCaseId={activeCaseId}
+              liveSubdivisionResult={subdivisionResult}
+              allPrintLayouts={allPrintLayouts}
+              onOpenProjectOnMap={handleOpenProjectByIdOnMap}
+              onOpenProjectInPrintLayout={handleOpenProjectInPrintLayout}
+              onCreateNewProject={handleOpenCreateNewProjectDialog}
+              onDuplicateProject={handleDuplicateProject}
+              onRenameOrEditProject={handleRenameOrEditProject}
+              onDeleteProject={handleDeleteSavedCase}
+              onDuplicateLayout={handleDuplicateLayoutFromKayd}
+              onRenameLayout={handleRenameLayoutFromKayd}
+              onDeleteLayout={handleDeleteLayoutFromKayd}
               onOpenBackupRestore={() => setIsBackupRestoreOpen(true)}
-              onOpenPresetsModal={() => setIsPresetsOpen(true)}
-              onOpenQuranicModal={() => setIsQuranicOpen(true)}
-              onOpenSimplePdfModal={
-                currentHasMap && subdivisionResult && fairLandAllocation
-                  ? () => setIsSimplePdfOpen(true)
-                  : undefined
-              }
-              onOpenCartographicPdfModal={(mode) =>
-                setCartoPdfModal({ isOpen: true, mode })
-              }
-              onNotify={showToast}
-              onOpenCase={handleSelectSavedCase}
-              onCreateNewCase={handleCreateManagedCase}
-              onSaveActiveCaseUpdates={handleSaveActiveCaseMetadataUpdates}
-              onCloseCaseStatus={handleCloseCaseStatus}
-              onDeleteCaseSafely={handleDeleteSavedCase}
-              onNavigateToCalculator={() => navigateLegacyTab('calculator')}
-              onNavigateToResults={() => navigateLegacyTab('results')}
-              onNavigateToLandDesigner={() => navigateLegacyTab('land_designer')}
-              onOpenHeirsModal={() => setIsHeirConfigOpen(true)}
-              onOpenAssetsModal={() => setIsAssetsConfigOpen(true)}
-              onStartNewBlankCase={handleStartNewIsolatedBlankCase}
-              onExportExcel={handleExportExcel}
-              onExportCSV={handleExportCSV}
-              onPrintCertificate={() => setIsCertificateOpen(true)}
-              inspectedPlotIdFromMap={mapInspectedPlotId}
-              onClearInspectedPlotFromMap={() => setMapInspectedPlotId(null)}
-              isApkMobileMode={isApkMobileMode}
-              isNativeApk={isNativeApk}
-              onToggleApkMobileModePref={handleToggleApkMobileModePref}
-            />
-          )}
-
-          {/* 4. DEDICATED EXPORT & PRINT LAYOUT HUB */}
-          {activeDestination === 'export' && (
-            <ExportHubView
-              visibleCount={
-                mapVisibleStats.totalCount > 0 ? mapVisibleStats.visibleCount : currentPlotsCount
-              }
-              totalCount={
-                mapVisibleStats.totalCount > 0 ? mapVisibleStats.totalCount : currentPlotsCount
-              }
-              visiblePlotIds={mapVisibleStats.visibleIds}
-              subdivisionState={subdivisionState}
-              subdivisionResult={currentHasMap ? subdivisionResult : null}
-              fairAllocation={fairLandAllocation}
-              activeCaseMeta={activeCaseMeta}
-              onExportLayoutPdf={() => setIsCertificateOpen(true)}
-              onOpenSimplePdfModal={
-                currentHasMap && subdivisionResult && fairLandAllocation
-                  ? () => setIsSimplePdfOpen(true)
-                  : undefined
-              }
-              onOpenCartographicPdfModal={(mode) =>
-                setCartoPdfModal({ isOpen: true, mode })
-              }
-              onExportExcelWorkbook={handleExportExcel}
-              onExportInheritanceCsv={handleExportCSV}
-              onOpenBackupRestore={() => setIsBackupRestoreOpen(true)}
-              onNotify={showToast}
             />
           )}
         </main>
       </div>
 
-      {/* MOBILE BOTTOM NAVIGATION BAR */}
+      {/* MOBILE BOTTOM NAVIGATION BAR — ONLY 3 TABS */}
       <MobileBottomNav
         activeDestination={activeDestination}
         onSelectDestination={(dest) => {
+          if (dest !== 'print_layout') setPendingOpenLayoutId(null);
           setActiveDestination(dest);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         isApkMobileMode={isApkMobileMode}
       />
 
-      {/* SCREEN 4: UNIFIED EXPORT OPTIONS SHEET / MODAL */}
-      <ExportOptionsModal
-        isOpen={isExportModalOpen}
-        visibleCount={
-          mapVisibleStats.totalCount > 0 ? mapVisibleStats.visibleCount : currentPlotsCount
-        }
-        totalCount={mapVisibleStats.totalCount > 0 ? mapVisibleStats.totalCount : currentPlotsCount}
-        visiblePlotIds={mapVisibleStats.visibleIds}
-        subdivisionState={subdivisionState}
-        subdivisionResult={currentHasMap ? subdivisionResult : null}
-        fairAllocation={fairLandAllocation}
-        activeCaseMeta={activeCaseMeta}
-        onClose={() => setIsExportModalOpen(false)}
-        onExportLayoutPdf={() => setIsCertificateOpen(true)}
-        onOpenSimplePdfModal={
-          currentHasMap && subdivisionResult && fairLandAllocation
-            ? () => setIsSimplePdfOpen(true)
-            : undefined
-        }
-        onOpenCartographicPdfModal={(mode) =>
-          setCartoPdfModal({ isOpen: true, mode })
-        }
-        onExportExcelWorkbook={handleExportExcel}
-        onExportInheritanceCsv={handleExportCSV}
-        onNotify={showToast}
-      />
+      {/* CREATE NEW GEOGRAPHIC PROJECT MODAL */}
+      {isNewProjectModalOpen && (
+        <div
+          className="fixed inset-0 z-[1200] flex items-center justify-center p-4 bg-black/75 backdrop-blur-xs no-print"
+          onClick={() => setIsNewProjectModalOpen(false)}
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSubmitCreateNewProject}
+            className="w-full max-w-md bg-[#0B1220] border border-[#243449] rounded-2xl p-4 sm:p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-[#22c55e]/15 text-[#22c55e] flex items-center justify-center">
+                  <FolderPlus className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-[#e8eef7]">
+                    Abuur Mashruuc Khariidad Cusub
+                  </h3>
+                  <p className="text-[11px] text-[#a9b8d0]">
+                    Mashruuc madax-bannaan oo leh kayd u gaar ah
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsNewProjectModalOpen(false)}
+                className="p-1.5 text-[#a9b8d0] hover:text-white cursor-pointer"
+                aria-label="Xidh"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-      {/* SIMPLE PDF MODAL (QAABKA ILMA CIGE — A4 MASTER + PER-HEIR) */}
-      {currentHasMap && subdivisionResult && fairLandAllocation && (
-        <SimpleInheritancePdfModal
-          isOpen={isSimplePdfOpen}
-          onClose={() => setIsSimplePdfOpen(false)}
-          subdivisionResult={subdivisionResult}
-          subdivisionState={subdivisionState}
-          fairAllocation={fairLandAllocation}
-          activeCaseMeta={activeCaseMeta}
-        />
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block text-[11px] font-bold text-[#a9b8d0] mb-1">
+                  Magaca Mashruuca / Beerta
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newProjName}
+                  onChange={(e) => setNewProjName(e.target.value)}
+                  placeholder="Tusaale: Beerta Waqooyi — Hargeysa"
+                  className="w-full h-10 bg-[#111b2e] border border-[#223250] focus:border-[#22c55e] rounded-xl px-3 text-xs font-semibold text-[#e8eef7] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#a9b8d0] mb-1">
+                  Tixraaca Mashruuca (Reference No.)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newProjRef}
+                  onChange={(e) => setNewProjRef(e.target.value)}
+                  className="w-full h-10 bg-[#111b2e] border border-[#223250] focus:border-[#22c55e] rounded-xl px-3 text-xs font-mono-numbers font-bold text-[#22c55e] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#a9b8d0] mb-1">
+                  Faahfaahin Kooban (Ikhtiyaari)
+                </label>
+                <textarea
+                  rows={2}
+                  value={newProjDesc}
+                  onChange={(e) => setNewProjDesc(e.target.value)}
+                  placeholder="Goobta, cabbirka ama xusuus-qor..."
+                  className="w-full bg-[#111b2e] border border-[#223250] focus:border-[#22c55e] rounded-xl p-2.5 text-xs text-[#e8eef7] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsNewProjectModalOpen(false)}
+                className="h-10 px-4 rounded-xl bg-[#111b2e] border border-[#223250] text-xs font-bold text-[#a9b8d0] hover:text-white cursor-pointer"
+              >
+                Jooji
+              </button>
+              <button
+                type="submit"
+                className="h-10 px-4 rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] text-xs font-extrabold cursor-pointer"
+              >
+                Abuur & Fur Khariidadda
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
-      {/* CARTOGRAPHIC PDF MODAL (Khariidadda Dhaxalka PDF, Automatic_Layout11 & 4-Page Warbixinta Heerarka Beerta) */}
-      {currentHasMap && subdivisionResult && (
-        <FarmCartographicPdfModal
-          isOpen={cartoPdfModal.isOpen}
-          initialMode={cartoPdfModal.mode}
-          onClose={() => setCartoPdfModal((prev) => ({ ...prev, isOpen: false }))}
-          subdivisionResult={subdivisionResult}
-          subdivisionState={subdivisionState}
-          fairAllocation={fairLandAllocation}
-          activeCaseMeta={activeCaseMeta}
-          deceasedName={heirsInput.deceasedName}
-          prebuiltSubdivision={subdivisionState.prebuiltSubdivision}
-          wadiLinesLonLat={
-            subdivisionState.prebuiltSubdivision?.wadiLinesLonLat &&
-            subdivisionState.prebuiltSubdivision.wadiLinesLonLat.length > 0
-              ? subdivisionState.prebuiltSubdivision.wadiLinesLonLat
-              : (subdivisionState.wadiItems || []).map((w) => ({
-                  name: w.name,
-                  coords: w.coords,
-                }))
-          }
-        />
-      )}
-
-      {/* SHARED MODALS */}
+      {/* SHARED GOOGLE DRIVE BACKUP & PROJECT SWITCHER MODALS */}
       <BackupRestoreModal
         isOpen={isBackupRestoreOpen}
         savedCases={savedCases}
@@ -2241,63 +1603,6 @@ export default function App() {
         currency={currency}
         onClose={() => setIsBackupRestoreOpen(false)}
         onConfirmRestore={handleConfirmBackupRestore}
-      />
-
-      <HeirConfigModal
-        isOpen={isHeirConfigOpen}
-        onClose={() => setIsHeirConfigOpen(false)}
-        input={heirsInput}
-        onSave={(updated) => {
-          setHeirsInput(updated);
-          showToast('Dhaxlayaasha Waa La Keydiyey', 'Xogta ehelka waa la cusbooneysiiyey.');
-        }}
-      />
-
-      <AssetsConfigModal
-        isOpen={isAssetsConfigOpen}
-        onClose={() => setIsAssetsConfigOpen(false)}
-        assets={assets}
-        deductions={deductions}
-        currency={currency}
-        onOpenLandDesigner={() => navigateLegacyTab('land_designer')}
-        onSave={(updatedAssets, updatedDeductions) => {
-          const stillHasGis = updatedAssets.some((a) => a.id.startsWith('gis_subdivision_'));
-          if (!stillHasGis && subdivisionState.isLinkedToEstate) {
-            setSubdivisionState((prev) => ({ ...prev, isLinkedToEstate: false }));
-          }
-          setAssets(updatedAssets);
-          setDeductions(updatedDeductions);
-          showToast(
-            'Hantida Waa La Keydiyey',
-            'Diiwaanka hantida & deymaha waa la cusbooneysiiyey.'
-          );
-        }}
-      />
-
-      <PresetsModal
-        isOpen={isPresetsOpen}
-        onClose={() => setIsPresetsOpen(false)}
-        onSelectPreset={handleSelectPreset}
-      />
-
-      <OfficialCertificateModal
-        isOpen={isCertificateOpen}
-        onClose={() => setIsCertificateOpen(false)}
-        result={calculationResult}
-        heirsInput={heirsInput}
-        assets={assets}
-        deductions={deductions}
-        currency={currency}
-        linkedLandAllocation={linkedLandAllocation}
-        subdivisionResult={currentHasMap ? subdivisionResult : null}
-        caseMeta={activeCaseMeta}
-        onPrint={handlePrint}
-        onExportExcel={handleExportExcel}
-      />
-
-      <QuranicProofsModal
-        isOpen={isQuranicOpen}
-        onClose={() => setIsQuranicOpen(false)}
       />
 
       <SavedCasesModal
@@ -2309,7 +1614,7 @@ export default function App() {
         onDeleteCase={handleDeleteSavedCase}
         onOpenCaseManager={() => {
           setIsSavedCasesOpen(false);
-          navigateLegacyTab('cases');
+          setActiveDestination('kayd');
         }}
         onOpenCloudBackup={() => setIsBackupRestoreOpen(true)}
         currency={currency}

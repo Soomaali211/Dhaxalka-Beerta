@@ -23,7 +23,6 @@ import {
   Pentagon,
   Plus,
   Printer,
-  PenTool,
   RotateCcw,
   Route,
   Satellite,
@@ -147,9 +146,7 @@ interface InteractiveGisMapDashboardProps {
   onSelectSampleIndex?: (idx: number) => void;
   onUpdateSubdivisionState?: React.Dispatch<React.SetStateAction<LandSubdivisionState>>;
   onOpenCartographicPdfModal?: (mode: CartographicPdfDocMode) => void;
-  onOpenAdvancedCadStudio: () => void;
-  onOpenPlotInListData: (plotId: string) => void;
-  onProceedToCalculateWithSelection: (scope: string) => void;
+  onOpenPrintLayout?: () => void;
   onVisiblePlotsChange?: (
     visibleCount: number,
     totalCount: number,
@@ -346,9 +343,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   onUploadGeoJsonFiles,
   onUpdateSubdivisionState,
   onOpenCartographicPdfModal,
-  onOpenAdvancedCadStudio,
-  onOpenPlotInListData,
-  onProceedToCalculateWithSelection,
+  onOpenPrintLayout,
   onVisiblePlotsChange,
   hasExternalOverlayOpen = false,
   onNotify,
@@ -3659,16 +3654,16 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             />
           </label>
 
-          {/* Quick Jump to CAD Studio Design */}
-          {onOpenAdvancedCadStudio && (
+          {/* Quick Jump to Print Layout Designer */}
+          {onOpenPrintLayout && (
             <button
               type="button"
-              onClick={onOpenAdvancedCadStudio}
-              title="Fur CAD Studio si aad wax uga beddesho beerta iyo qaybinta"
+              onClick={onOpenPrintLayout}
+              title="Fur Print Layout si aad u daabacdo khariidadda"
               className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0a1220]/90 backdrop-blur-md border border-[#223250] hover:border-[#22c55e] text-[#e8eef7] hover:text-[#22c55e] text-xs font-bold shadow-lg transition-colors cursor-pointer shrink-0"
             >
-              <PenTool className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
-              <span>CAD Studio</span>
+              <Printer className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+              <span>Print Layout</span>
             </button>
           )}
 
@@ -5587,23 +5582,26 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => onOpenPlotInListData(activeSelectedPlot.id)}
+                  onClick={() => {
+                    onSelectTargetScope(`plot:${activeSelectedPlot.id}`);
+                    setIsPlotSheetOpen(false);
+                  }}
                   className="min-h-[38px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] text-[11px] font-bold transition-colors cursor-pointer"
                 >
-                  Faahfaahinta
+                  Xidh
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
-                    const scope = `plot:${activeSelectedPlot.id}`;
-                    onSelectTargetScope(scope);
-                    onProceedToCalculateWithSelection(scope);
+                    onSelectTargetScope(`plot:${activeSelectedPlot.id}`);
+                    setIsPlotSheetOpen(false);
+                    onOpenPrintLayout?.();
                   }}
                   className="min-h-[38px] rounded-xl bg-[#22C55E] hover:bg-[#16A34A] text-[#05130B] text-[11px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer"
                 >
-                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                  <span>Dooro Plot</span>
+                  <Printer className="w-3.5 h-3.5 stroke-[2.4]" />
+                  <span>Print Layout</span>
                 </button>
               </div>
             </div>

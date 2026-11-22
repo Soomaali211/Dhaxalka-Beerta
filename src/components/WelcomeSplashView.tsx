@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Wifi, WifiOff, Globe, Calculator } from 'lucide-react';
+import { ArrowRight, Wifi, WifiOff, Globe, Printer } from 'lucide-react';
 import { BrandCubeLogo } from './BrandCubeLogo';
 import { useOnlineStatus } from '../utils/usePWAInstall';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -8,14 +8,14 @@ interface WelcomeSplashViewProps {
   savedCasesCount: number;
   plotsCount: number;
   onStart: () => void;
-  onOpenCalculatorDirectly: () => void;
+  onOpenPrintLayout: () => void;
 }
 
 export const WelcomeSplashView: React.FC<WelcomeSplashViewProps> = ({
   savedCasesCount,
   plotsCount,
   onStart,
-  onOpenCalculatorDirectly,
+  onOpenPrintLayout,
 }) => {
   const isOnline = useOnlineStatus();
 
@@ -42,32 +42,32 @@ export const WelcomeSplashView: React.FC<WelcomeSplashViewProps> = ({
           {isOnline ? (
             <>
               <Wifi className="w-3.5 h-3.5 text-[#22C55E]" />
-              <span>Khad Leh · OSM &amp; Dayax-gacmeed Bilaash ah</span>
+              <span>Khad Leh · OSM &amp; Dayax-gacmeed</span>
             </>
           ) : (
             <>
               <WifiOff className="w-3.5 h-3.5 text-amber-400" />
-              <span>Bilaa Khad · Khariidad &amp; Xisaab</span>
+              <span>Bilaa Khad · Khariidad &amp; Print Layout</span>
             </>
           )}
         </div>
         <PWAInstallButton variant="header" />
       </div>
 
-      {/* Center Hero Brand Identity (Exact Reference Screen 1 Match) */}
+      {/* Center Hero Brand Identity */}
       <div className="relative z-10 max-w-md w-full mx-auto my-auto py-8 flex flex-col items-center text-center">
         <BrandCubeLogo size="lg" className="mb-6" />
 
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#F8FAFC]">
-          Beerta &amp; Dhaxalka
+          Beerta &amp; Dhaxalka GIS
         </h1>
 
         <p className="mt-2 text-base sm:text-lg font-semibold text-[#34D399] tracking-wide">
-          Maaraynta Beerta &amp; GIS
+          Khariidad, Cabir &amp; Print Layout
         </p>
 
         <p className="mt-4 text-sm sm:text-base text-[#94A3B8] max-w-xs leading-relaxed">
-          Maaree dhulka, xisaabi dhaxalka, si sax ah oo casri ah.
+          Maaree dhulka, nashqadee blocks/plots, una daabac khariidadaha si xirfad leh.
         </p>
 
         {/* Capabilities Summary */}
@@ -75,20 +75,20 @@ export const WelcomeSplashView: React.FC<WelcomeSplashViewProps> = ({
           <div className="rounded-2xl bg-[#0F1B2D]/90 border border-[#243449] p-3.5">
             <div className="flex items-center gap-2 text-xs font-bold text-[#F8FAFC]">
               <Globe className="w-4 h-4 text-[#22C55E] shrink-0" />
-              <span>OSM &amp; Dayax-gacmeed</span>
+              <span>KHARIIDAD &amp; GPS</span>
             </div>
-            <p className="text-[11px] text-[#94A3B8] mt-1 leading-snug">
-              Khariidadaha bilaashka ah &amp; Khariidadda Bilaa Khadka
+            <p className="text-[11px] text-[#94A3B8] mt-1 leading-snug tabular-nums">
+              {savedCasesCount} Mashruuc · {plotsCount} Plot oo diyaarsan
             </p>
           </div>
 
           <div className="rounded-2xl bg-[#0F1B2D]/90 border border-[#243449] p-3.5">
             <div className="flex items-center gap-2 text-xs font-bold text-[#F8FAFC]">
-              <Calculator className="w-4 h-4 text-[#22C55E] shrink-0" />
-              <span>Faraa&apos;idka Islaamka</span>
+              <Printer className="w-4 h-4 text-[#22C55E] shrink-0" />
+              <span>PRINT LAYOUT</span>
             </div>
-            <p className="text-[11px] text-[#94A3B8] mt-1 leading-snug tabular-nums">
-              {savedCasesCount} Kiis · {plotsCount} Plot oo diyaarsan
+            <p className="text-[11px] text-[#94A3B8] mt-1 leading-snug">
+              WYSIWYG Daabacaad · PDF, PNG, JPG &amp; SVG
             </p>
           </div>
         </div>
@@ -101,18 +101,19 @@ export const WelcomeSplashView: React.FC<WelcomeSplashViewProps> = ({
           onClick={onStart}
           className="w-full min-h-[54px] rounded-full bg-[#22C55E] hover:bg-[#16A34A] active:scale-[0.98] text-[#05130B] font-extrabold text-base flex items-center justify-center gap-2.5 shadow-[0_10px_28px_rgba(34,197,94,0.32)] transition-all cursor-pointer"
         >
-          <span>Bilow</span>
+          <span>Bilow Khariidadda</span>
           <ArrowRight className="w-5 h-5 stroke-[2.5]" />
         </button>
 
         <button
           type="button"
-          onClick={onOpenCalculatorDirectly}
+          onClick={onOpenPrintLayout}
           className="w-full min-h-[44px] rounded-full text-xs font-semibold text-[#94A3B8] hover:text-[#F8FAFC] transition-colors cursor-pointer"
         >
-          Toos u fur Xisaabiyaha Dhaxalka
+          Toos u fur Print Layout Designer
         </button>
       </div>
     </div>
   );
 };
+

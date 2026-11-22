@@ -132,6 +132,42 @@ import {
   haversineMetersExact,
   locatePointOnFarm,
 } from '../src/utils/precisionGpsEngine';
+import {
+  computeInitialMapExtentForFrame,
+  computeScaleBarMetrics,
+  createBlankPrintLayoutDocument,
+  createLayoutHistory,
+  createLegendElement,
+  createMapFrameElement,
+  createNorthArrowElement,
+  createScaleBarElement,
+  createShapeElement,
+  createStatsElement,
+  createTableElement,
+  createTextElement,
+  deleteLayoutsForProject,
+  deletePrintLayout,
+  duplicatePrintLayout,
+  getPageDimensionsMm,
+  mmToUnit,
+  panMapExtentByMmDelta,
+  pushLayoutHistory,
+  redoLayoutHistory,
+  renamePrintLayout,
+  saveAsPrintLayout,
+  syncLegendEntriesWithMap,
+  undoLayoutHistory,
+  unitToMm,
+  upsertPrintLayout,
+  zoomMapExtent,
+} from '../src/utils/printLayoutStorage';
+import {
+  buildPageSvgString,
+  computeBasemapTilesForMapFrame,
+  PrintLayoutRenderContext,
+} from '../src/utils/printLayoutSvgEngine';
+import { buildMultiPagePdfBytes } from '../src/utils/pdfBinaryWriter';
+import { generateProjectThumbnailSvg } from '../src/utils/mapThumbnailGenerator';
 
 let passedCount = 0;
 let failedCount = 0;
@@ -4132,12 +4168,292 @@ async function runSection21PdfImportOwnershipAndPrecisionGpsTests() {
   );
 }
 
+async function runSection22PrintLayoutAndRestructureTests(): Promise<void> {
+  console.log('\n[SECTION 22] 3-Section Restructuring, Print Layout WYSIWYG & Kayd Library Tests');
+
+  // 22.1 Clean Blank Default Print Layout (A4 Portrait, White, Zero Auto-Inserted Elements)
+  const projId = 'proj_test_print_01';
+  const blankDoc = createBlankPrintLayoutDocument(projId, 'Naqshad Tijaabo');
+  const a4Dims = getPageDimensionsMm(blankDoc.pageConfig);
+  assert(
+    blankDoc.pageConfig.sizePreset === 'A4' &&
+      blankDoc.pageConfig.orientation === 'portrait' &&
+      blankDoc.pageConfig.backgroundColor.toUpperCase() === '#FFFFFF' &&
+      blankDoc.elements.length === 0 &&
+      blankDoc.pages.length === 1 &&
+      approxEqual(a4Dims.widthMm, 210, 0.01) &&
+      approxEqual(a4Dims.heightMm, 297, 0.01),
+    '22.1: Blank Print Layout starts cleanly with A4 Portrait (210x297mm), white canvas, and 0 auto-inserted elements'
+  );
+
+  // 22.2 Page sizes (A4, A3, A2, A1, Custom) & Unit conversions (mm, cm, in)
+  const a3Land = getPageDimensionsMm({ ...blankDoc.pageConfig, sizePreset: 'A3', orientation: 'landscape' });
+  const a1Port = getPageDimensionsMm({ ...blankDoc.pageConfig, sizePreset: 'A1', orientation: 'portrait' });
+  const customPage = getPageDimensionsMm({
+    ...blankDoc.pageConfig,
+    sizePreset: 'custom',
+    customWidthMm: 500,
+    customHeightMm: 350,
+    orientation: 'landscape',
+  });
+  assert(
+    approxEqual(a3Land.widthMm, 420, 0.01) &&
+      approxEqual(a3Land.heightMm, 297, 0.01) &&
+      approxEqual(a1Port.widthMm, 594, 0.01) &&
+      approxEqual(a1Port.heightMm, 841, 0.01) &&
+      approxEqual(customPage.widthMm, 500, 0.01) &&
+      approxEqual(customPage.heightMm, 350, 0.01) &&
+      approxEqual(mmToUnit(25.4, 'in'), 1, 1e-4) &&
+      approxEqual(unitToMm(10, 'cm'), 100, 1e-4),
+    '22.2: ISO page sizes (A4/A3/A2/A1/Custom), orientations, and mm/cm/in unit math are accurate'
+  );
+
+  // 22.3 Real GIS Project connection + MapFrame extent, zoom, pan, layer control & optional basemap
+  const sampleSubState = createInitialSampleSubdivisionState();
+  const sampleBound = sampleSubState.boundaryItems[sampleSubState.selectedBoundaryIndex] || null;
+  const sampleCand = sampleSubState.sampleCandidates[0] || null;
+  const sampleSubRes = computeLandSubdivision(
+    sampleBound,
+    sampleCand,
+    sampleSubState.params,
+    sampleSubState.prebuiltSubdivision,
+    sampleSubState.specialAreaItems
+  );
+  const sampleMetrics = computeUnifiedFarmMetrics(sampleSubState, sampleSubRes, true);
+  const sampleCaseRecord = createNewManagedCase({
+    caseName: 'Beerta Tijaabada Print Layout',
+    referenceNumber: 'KIIS-2026-PRINT1',
+    caseDate: '2026-11-22',
+    existingCases: [],
+    explicitlyConfirmedSubdivision: {
+      state: sampleSubState,
+      sourceLabel: 'Beerta Tusaale',
+      blocksCount: sampleMetrics.blocksCount,
+      fullPlotsCount: sampleMetrics.fullPlotsCount,
+      validHalfPlotsCount: sampleMetrics.halfPlotsCount,
+      clippedPlotsCount: sampleMetrics.clippedPlotsCount,
+    },
+  });
+  assert(
+    sampleCaseRecord.ok && sampleSubRes !== null,
+    '22.3.0: Sample GIS farm project prepared cleanly for Print Layout rendering'
+  );
+
+  if (sampleCaseRecord.ok && sampleSubRes) {
+    const pageId = blankDoc.pages[0].id;
+    const mapFrame = createMapFrameElement({
+      pageId,
+      projectId: sampleCaseRecord.caseRecord.id,
+      xMm: 15,
+      yMm: 30,
+      widthMm: 160,
+      heightMm: 140,
+      subdivisionResult: sampleSubRes,
+      existingElements: [],
+    });
+    const initialExtent = mapFrame.extent;
+    const zoomedExtent = zoomMapExtent(initialExtent!, 2, 160, 140);
+    const pannedExtent = panMapExtentByMmDelta(initialExtent!, 20, 10, 160, 140);
+
+    assert(
+      initialExtent !== null &&
+        approxEqual(zoomedExtent.maxX - zoomedExtent.minX, (initialExtent.maxX - initialExtent.minX) / 2, 0.1) &&
+        pannedExtent.minX !== initialExtent.minX,
+      '22.3.1: MapFrame initial fit, 2x zoom, and metric pan extent calculations work accurately'
+    );
+
+    // Optional basemap: 'none' MUST generate 0 basemap tiles; 'satellite' MUST generate tile rects
+    const zeroTiles = computeBasemapTilesForMapFrame({ ...mapFrame, basemap: 'none' }, sampleSubRes, initialExtent);
+    const satTiles = computeBasemapTilesForMapFrame({ ...mapFrame, basemap: 'satellite' }, sampleSubRes, initialExtent);
+    assert(
+      zeroTiles.length === 0 && satTiles.length > 0 && satTiles[0].url.includes('arcgisonline.com'),
+      `22.3.2: Optional basemap renders 0 tiles on 'none' and real ArcGIS tile rects (${satTiles.length}) on 'satellite'`
+    );
+
+    // Scale Bar dynamic sync with MapFrame extent & units
+    const scaleEl = createScaleBarElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [mapFrame],
+    });
+    const sbBase = computeScaleBarMetrics(scaleEl, mapFrame);
+    const sbZoomed = computeScaleBarMetrics(scaleEl, { ...mapFrame, extent: zoomedExtent });
+    const sbFeet = computeScaleBarMetrics({ ...scaleEl, units: 'ft' }, mapFrame);
+    assert(
+      sbBase.scaleDenominator > sbZoomed.scaleDenominator &&
+        sbFeet.unitLabel === 'ft' &&
+        sbBase.totalWidthMm > 5,
+      `22.4: ScaleBar updates dynamically when map zooms (1:${sbBase.scaleDenominator} -> 1:${sbZoomed.scaleDenominator})`
+    );
+
+    // Legend auto-sync + manual rename/hide
+    const legendEl = createLegendElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [mapFrame, scaleEl],
+    });
+    const syncedEntries = syncLegendEntriesWithMap(mapFrame, legendEl.entries);
+    const hiddenPlotsMap = {
+      ...mapFrame,
+      layers: mapFrame.layers.map((l) => (l.id === 'plots' ? { ...l, visible: false } : l)),
+    };
+    const syncedAfterHide = syncLegendEntriesWithMap(hiddenPlotsMap, syncedEntries);
+    assert(
+      syncedEntries.some((e) => e.layerKey === 'plots' && e.visible) &&
+        !syncedAfterHide.some((e) => e.layerKey === 'plots'),
+      '22.5: Legend sync reflects visible/hidden layers automatically while preserving custom entries'
+    );
+
+    // Compose multi-element document & render WYSIWYG SVG without editor chrome
+    const runningEls = [mapFrame, scaleEl, { ...legendEl, entries: syncedEntries }];
+    const northEl = createNorthArrowElement({ pageId, linkedMapFrame: mapFrame, existingElements: runningEls });
+    const statsEl = createStatsElement({ pageId, linkedMapFrame: mapFrame, existingElements: [...runningEls, northEl] });
+    const titleEl = createTextElement({ pageId, existingElements: [...runningEls, northEl, statsEl], text: 'Khariidadda Rasmiga ah' });
+    const shapeEl = createShapeElement({ pageId, existingElements: [...runningEls, northEl, statsEl, titleEl], shapeKind: 'rectangle' });
+    const tableEl = createTableElement({ pageId, existingElements: [...runningEls, northEl, statsEl, titleEl, shapeEl], subdivisionResult: sampleSubRes });
+
+    const composedDoc = {
+      ...blankDoc,
+      projectId: sampleCaseRecord.caseRecord.id,
+      elements: [
+        shapeEl,
+        mapFrame,
+        northEl,
+        scaleEl,
+        { ...legendEl, entries: syncedEntries },
+        statsEl,
+        titleEl,
+        tableEl,
+      ],
+    };
+
+    const renderCtx: PrintLayoutRenderContext = {
+      activeCaseId: sampleCaseRecord.caseRecord.id,
+      savedCases: [sampleCaseRecord.caseRecord],
+      liveSubdivisionState: sampleSubState,
+      liveSubdivisionResult: sampleSubRes,
+    };
+
+    const printSvg = buildPageSvgString(composedDoc, pageId, renderCtx, {
+      includeEditorGuides: false,
+    });
+    const editorSvg = buildPageSvgString(composedDoc, pageId, renderCtx, {
+      includeEditorGuides: true,
+    });
+
+    assert(
+      printSvg.includes('<svg') &&
+        printSvg.includes('viewBox="0 0 210 297"') &&
+        !printSvg.includes('<image') && // basemap is 'none' by default -> no satellite raster
+        !printSvg.includes('stroke-dasharray="1.5 1.2"') &&
+        editorSvg.includes('stroke-dasharray="1.5 1.2"') &&
+        printSvg.includes('Khariidadda Rasmiga ah') &&
+        printSvg.includes(String(sampleMetrics.fullPlotsCount)) &&
+        printSvg.includes(String(sampleMetrics.blocksCount)),
+      `22.6: WYSIWYG SVG matches A4 dimensions, omits basemap raster & editor margin guides in print mode, and embeds live GIS metrics (${sampleMetrics.blocksCount} Blk / ${sampleMetrics.fullPlotsCount} Plots)`
+    );
+
+    // 22.7 Multi-page pure binary %PDF-1.4 writer verification
+    const tinyJpegHeader = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9]);
+    const pdfBytes = buildMultiPagePdfBytes([
+      { widthMm: 210, heightMm: 297, pixelWidth: 100, pixelHeight: 141, jpegBytes: tinyJpegHeader },
+      { widthMm: 420, heightMm: 297, pixelWidth: 200, pixelHeight: 141, jpegBytes: tinyJpegHeader },
+    ]);
+    const pdfAscii = Buffer.from(pdfBytes).toString('latin1');
+    assert(
+      pdfAscii.startsWith('%PDF-1.4') &&
+        pdfAscii.includes('/Count 2') &&
+        pdfAscii.includes('/MediaBox [0 0 595.28 841.89]') &&
+        pdfAscii.includes('/MediaBox [0 0 1190.55 841.89]') &&
+        pdfAscii.trimEnd().endsWith('%%EOF'),
+      '22.7: buildMultiPagePdfBytes emits valid multi-page %PDF-1.4 with exact A4 Portrait & A3 Landscape MediaBox points'
+    );
+
+    // 22.8 Isolated Layout CRUD, Multi-layout per project, & Undo/Redo
+    let store: typeof blankDoc[] = [];
+    store = upsertPrintLayout(store, composedDoc);
+    const saveAsCopy = saveAsPrintLayout(store, composedDoc, 'Naqshad A3 Cusub');
+    store = saveAsCopy.nextLayouts;
+    const dupCopy = duplicatePrintLayout(store, composedDoc.id);
+    if (dupCopy) {
+      store = renamePrintLayout(dupCopy.nextLayouts, dupCopy.duplicated.id, 'Nuqul Beddelan');
+    }
+    assert(
+      store.length === 3 &&
+        store.some((l) => l.name === 'Naqshad A3 Cusub') &&
+        store.some((l) => l.name === 'Nuqul Beddelan'),
+      '22.8.1: Multiple layouts per project, Save As, Duplicate, and Rename work without altering the GIS project'
+    );
+
+    const afterSingleDelete = deletePrintLayout(store, saveAsCopy.created.id);
+    const afterProjectCleanup = deleteLayoutsForProject(afterSingleDelete, sampleCaseRecord.caseRecord.id);
+    assert(
+      afterSingleDelete.length === 2 && afterProjectCleanup.length === 0,
+      '22.8.2: Deleting a single layout leaves sibling layouts intact; deleting project cascades cleanly'
+    );
+
+    let layoutHist = createLayoutHistory(blankDoc);
+    layoutHist = pushLayoutHistory(layoutHist, composedDoc);
+    const undone = undoLayoutHistory(layoutHist);
+    const redone = redoLayoutHistory(undone);
+    assert(
+      undone.present.elements.length === 0 &&
+        redone.present.elements.length === composedDoc.elements.length,
+      '22.8.3: Print Layout Undo/Redo cleanly restores element additions & page changes'
+    );
+
+    // 22.9 Kayd deterministic SVG project thumbnail
+    const thumbProject = generateProjectThumbnailSvg(sampleCaseRecord.caseRecord, sampleSubRes, 192, 120);
+    const thumbMapless = generateProjectThumbnailSvg(
+      { ...sampleCaseRecord.caseRecord, hasMapGeometry: false },
+      null,
+      192,
+      120
+    );
+    assert(
+      thumbProject.includes('<svg') &&
+        thumbProject.includes('<polygon') &&
+        thumbMapless.includes('Bilaa Khariidad'),
+      '22.9: Kayd thumbnail generator produces vector preview for GIS maps and placeholder for mapless projects'
+    );
+  }
+
+  // 22.10 Static Architecture Verification: ONLY 3 Primary Sections, Dhaxal Xisaabinta & CAD Studio removed from UI
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const bottomNavText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MobileBottomNav.tsx'), 'utf8');
+  const drawerText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/NavigationDrawer.tsx'), 'utf8');
+  const splashText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/WelcomeSplashView.tsx'), 'utf8');
+  const topBarText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/MobileTopAppBar.tsx'), 'utf8');
+
+  assert(
+    !appText.includes('SimpleApkCalculatorView') &&
+      !appText.includes('ApkResultsAndNamesView') &&
+      !appText.includes('BlocksAndPlotsDesignerView') &&
+      !appText.includes('HeirConfigModal') &&
+      !appText.includes('AssetsConfigModal') &&
+      appText.includes('PrintLayoutDesignerView') &&
+      appText.includes('KaydSavedMapsView') &&
+      appText.includes('InteractiveGisMapDashboard') &&
+      bottomNavText.includes("id: 'khariidad'") &&
+      bottomNavText.includes("id: 'print_layout'") &&
+      bottomNavText.includes("id: 'kayd'") &&
+      !bottomNavText.includes("id: 'calculate'") &&
+      !bottomNavText.includes("id: 'cad_designer'") &&
+      !drawerText.includes('Dhaxal Xisaabinta') &&
+      !drawerText.includes('CAD Studio') &&
+      !splashText.includes('Xisaabi Dhaxalka') &&
+      topBarText.includes("'khariidad' | 'print_layout' | 'kayd'"),
+    '22.10: Active UI strictly enforces 3 primary sections (Khariidad, Print Layout, Kayd) with Dhaxal Xisaabinta & CAD Studio removed'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
   .then(() => runSection19SettingsAndExportHubTests())
   .then(() => runSection20ApkMobileLayoutTests())
   .then(() => runSection21PdfImportOwnershipAndPrecisionGpsTests())
+  .then(() => runSection22PrintLayoutAndRestructureTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);
