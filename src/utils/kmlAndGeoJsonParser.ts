@@ -1,10 +1,11 @@
 import JSZip from 'jszip';
+import { parseShapefileBundle } from './shapefileParser';
 
-// Android DocumentsUI & WebView-safe accept attribute for GIS files (.geojson, .json, .kml, .kmz).
+// Android DocumentsUI & WebView-safe accept attribute for GIS files (.geojson, .json, .kml, .kmz, .shp/.zip).
 // Includes explicit extensions, standard + vendor MIME types, and wildcard MIME fallback so Android's
-// system file picker never grays out .geojson or .kml files stored with application/octet-stream.
+// system file picker never grays out GIS files stored with application/octet-stream.
 export const ANDROID_SAFE_GIS_ACCEPT =
-  '.geojson,.json,.kml,.kmz,application/geo+json,application/vnd.geo+json,application/json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,text/xml,application/xml,text/plain,application/octet-stream,*/*';
+  '.geojson,.json,.kml,.kmz,.shp,.shx,.dbf,.prj,.cpg,.zip,application/geo+json,application/vnd.geo+json,application/json,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz,application/zip,application/x-zip-compressed,application/x-shapefile,text/xml,application/xml,text/plain,application/octet-stream,*/*';
 
 // Android DocumentsUI-safe accept attribute for JSON backup files.
 export const ANDROID_SAFE_JSON_BACKUP_ACCEPT =
@@ -371,22 +372,125 @@ export function convertKmlTextToGeoJsonObject(
   };
 }
 
+export interface NormalizedGisLayerOutput {
+  fileName: string;
+  fileText: string;
+  rawJson: unknown;
+  sourceFormat: 'geojson' | 'kml' | 'kmz' | 'shapefile' | 'shapefile_zip';
+  detectedCrs?: string;
+  warnings?: string[];
+}
+
+async function normalizeZipArchiveToLayers(
+  zipBuffer: ArrayBuffer,
+  zipFileName: string
+): Promise<
+  | { ok: true; layers: NormalizedGisLayerOutput[] }
+  | { ok: false; errorSomali: string }
+> {
+  const zip = await JSZip.loadAsync(zipBuffer);
+  const entryNames = Object.keys(zip.files).filter(
+    (n) => !zip.files[n].dir && !/^__MACOSX\//i.test(n)
+  );
+
+  // 1. KMZ / KML archive
+  const kmlEntryName =
+    entryNames.find((n) => /(?:^|\/)doc\.kml$/i.test(n)) ||
+    entryNames.find((n) => /\.kml$/i.test(n));
+  if (kmlEntryName && !entryNames.some((n) => /\.shp$/i.test(n))) {
+    const kmlXml = await zip.files[kmlEntryName].async('string');
+    const converted = convertKmlTextToGeoJsonObject(kmlXml, zipFileName);
+    if (converted.ok === false) return converted;
+    return {
+      ok: true,
+      layers: [
+        {
+          fileName: zipFileName,
+          fileText: JSON.stringify(converted.geoJson),
+          rawJson: converted.geoJson,
+          sourceFormat: 'kmz',
+        },
+      ],
+    };
+  }
+
+  // 2. Binary Shapefile bundles inside ZIP (supports 1 or multiple layers in one ZIP)
+  const shpEntries = entryNames.filter((n) => /\.shp$/i.test(n));
+  if (shpEntries.length > 0) {
+    const layers: NormalizedGisLayerOutput[] = [];
+    for (const shpPath of shpEntries) {
+      const stem = shpPath.replace(/\.shp$/i, '');
+      const baseName = stem.split('/').pop() || stem;
+      const findCompanion = (ext: string) =>
+        entryNames.find((n) => n.toLowerCase() === `${stem.toLowerCase()}.${ext}`);
+
+      const dbfEntry = findCompanion('dbf');
+      const prjEntry = findCompanion('prj');
+      const cpgEntry = findCompanion('cpg');
+
+      const shpBuffer = await zip.files[shpPath].async('arraybuffer');
+      const dbfBuffer = dbfEntry ? await zip.files[dbfEntry].async('arraybuffer') : null;
+      const prjText = prjEntry ? await zip.files[prjEntry].async('string') : null;
+      const cpgText = cpgEntry ? await zip.files[cpgEntry].async('string') : null;
+
+      const parsed = parseShapefileBundle({
+        shpBuffer,
+        dbfBuffer,
+        prjText,
+        cpgText,
+        baseName,
+      });
+      if (parsed.ok === false) {
+        return parsed;
+      }
+
+      const layerFileName =
+        shpEntries.length === 1 && !/shapefile|archive|export|layers/i.test(zipFileName)
+          ? zipFileName.replace(/\.zip$/i, '.shp')
+          : `${baseName}.shp`;
+
+      layers.push({
+        fileName: layerFileName,
+        fileText: JSON.stringify(parsed.geoJson),
+        rawJson: parsed.geoJson,
+        sourceFormat: 'shapefile_zip',
+        detectedCrs: parsed.detectedCrs,
+        warnings: parsed.warnings,
+      });
+    }
+    return { ok: true, layers };
+  }
+
+  // 3. GeoJSON files inside ZIP
+  const geoJsonEntries = entryNames.filter((n) => /\.(geojson|json)$/i.test(n));
+  if (geoJsonEntries.length > 0) {
+    const layers: NormalizedGisLayerOutput[] = [];
+    for (const entryName of geoJsonEntries) {
+      const jsonStr = stripUtf8Bom(await zip.files[entryName].async('string')).trim();
+      const parsed = JSON.parse(jsonStr);
+      layers.push({
+        fileName: geoJsonEntries.length === 1 ? zipFileName : entryName.split('/').pop() || entryName,
+        fileText: jsonStr,
+        rawJson: parsed,
+        sourceFormat: 'geojson',
+      });
+    }
+    return { ok: true, layers };
+  }
+
+  return {
+    ok: false,
+    errorSomali: `Faylka "${zipFileName}" (.zip/.kmz) gudihiisa lagama helin .shp, .kml ama .geojson.`,
+  };
+}
+
 /**
- * Reads any uploaded GIS file (`.geojson`, `.json`, `.kml`, or `.kmz`) on Web or Android APK
+ * Reads any single uploaded GIS file (`.geojson`, `.json`, `.kml`, `.kmz`, `.shp`, or `.zip` Shapefile)
  * and normalizes it into valid GeoJSON text + parsed object.
  */
 export async function readAndNormalizeGisFile(file: File): Promise<
-  | {
-      ok: true;
-      fileName: string;
-      fileText: string;
-      rawJson: unknown;
-      sourceFormat: 'geojson' | 'kml' | 'kmz';
-    }
-  | {
-      ok: false;
-      errorSomali: string;
-    }
+  | ({ ok: true } & NormalizedGisLayerOutput)
+  | { ok: false; errorSomali: string }
 > {
   if (!file) {
     return { ok: false, errorSomali: 'Fayl lama dooran.' };
@@ -398,7 +502,7 @@ export async function readAndNormalizeGisFile(file: File): Promise<
     const buffer = await file.arrayBuffer();
     const bytes = new Uint8Array(buffer);
 
-    // Detect ZIP / KMZ by `.kmz` extension or PK\x03\x04 magic header
+    // Detect ZIP / KMZ by `.kmz`/`.zip` extension or PK\x03\x04 magic header
     const isZipHeader =
       bytes.length >= 4 &&
       bytes[0] === 0x50 &&
@@ -406,45 +510,46 @@ export async function readAndNormalizeGisFile(file: File): Promise<
       bytes[2] === 0x03 &&
       bytes[3] === 0x04;
 
-    if (lowerName.endsWith('.kmz') || isZipHeader) {
-      const zip = await JSZip.loadAsync(buffer);
-      const entryNames = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
+    if (lowerName.endsWith('.kmz') || lowerName.endsWith('.zip') || isZipHeader) {
+      const zipRes = await normalizeZipArchiveToLayers(buffer, file.name);
+      if (zipRes.ok === false) return zipRes;
+      return {
+        ok: true,
+        ...zipRes.layers[0],
+      };
+    }
 
-      const kmlEntryName =
-        entryNames.find((n) => /doc\.kml$/i.test(n)) ||
-        entryNames.find((n) => /\.kml$/i.test(n));
+    // Standalone binary .shp (check extension or 9994 big-endian file code)
+    const isShpMagic =
+      bytes.length >= 100 &&
+      bytes[0] === 0x00 &&
+      bytes[1] === 0x00 &&
+      bytes[2] === 0x27 &&
+      bytes[3] === 0x0a;
+    if (lowerName.endsWith('.shp') || isShpMagic) {
+      const baseName = file.name.replace(/\.shp$/i, '');
+      const parsed = parseShapefileBundle({
+        shpBuffer: buffer,
+        dbfBuffer: null,
+        prjText: null,
+        baseName,
+      });
+      if (parsed.ok === false) return parsed;
+      return {
+        ok: true,
+        fileName: file.name,
+        fileText: JSON.stringify(parsed.geoJson),
+        rawJson: parsed.geoJson,
+        sourceFormat: 'shapefile',
+        detectedCrs: parsed.detectedCrs,
+        warnings: parsed.warnings,
+      };
+    }
 
-      if (kmlEntryName) {
-        const kmlXml = await zip.files[kmlEntryName].async('string');
-        const converted = convertKmlTextToGeoJsonObject(kmlXml, file.name);
-        if (converted.ok === false) {
-          return converted;
-        }
-        return {
-          ok: true,
-          fileName: file.name,
-          fileText: JSON.stringify(converted.geoJson),
-          rawJson: converted.geoJson,
-          sourceFormat: 'kmz',
-        };
-      }
-
-      const geoJsonEntryName = entryNames.find((n) => /\.(geojson|json)$/i.test(n));
-      if (geoJsonEntryName) {
-        const jsonStr = stripUtf8Bom(await zip.files[geoJsonEntryName].async('string')).trim();
-        const parsed = JSON.parse(jsonStr);
-        return {
-          ok: true,
-          fileName: file.name,
-          fileText: jsonStr,
-          rawJson: parsed,
-          sourceFormat: 'geojson',
-        };
-      }
-
+    if (/\.(dbf|shx|prj|cpg)$/i.test(lowerName)) {
       return {
         ok: false,
-        errorSomali: `Faylka "${file.name}" (.kmz/.zip) gudihiisa lagama helin fayl .kml ama .geojson ah.`,
+        errorSomali: `Faylka "${file.name}" waa qayb ka mid ah Shapefile — fadlan ku soo dar faylka .shp la socda ama ku wada rid .zip.`,
       };
     }
 
@@ -477,7 +582,7 @@ export async function readAndNormalizeGisFile(file: File): Promise<
       if (!parsed || typeof parsed !== 'object') {
         return {
           ok: false,
-          errorSomali: `Faylka "${file.name}" malaha qaab GeoJSON ama KML la aqoonsan karo.`,
+          errorSomali: `Faylka "${file.name}" malaha qaab GeoJSON, KML ama Shapefile la aqoonsan karo.`,
         };
       }
       return {
@@ -490,7 +595,7 @@ export async function readAndNormalizeGisFile(file: File): Promise<
     } catch {
       return {
         ok: false,
-        errorSomali: `Faylka "${file.name}" ma aha GeoJSON ama KML sax ah. Fadlan dooro fayl .geojson, .json, .kml ama .kmz ah.`,
+        errorSomali: `Faylka "${file.name}" ma aha GeoJSON, KML ama Shapefile sax ah.`,
       };
     }
   } catch (err) {
@@ -500,4 +605,125 @@ export async function readAndNormalizeGisFile(file: File): Promise<
       errorSomali: `Faylka "${file.name}" waa la akhrin kari waayey (${detail}).`,
     };
   }
+}
+
+/**
+ * Reads 1 or multiple uploaded GIS files simultaneously:
+ * - Pairs loose Shapefile companion files (`.shp` + `.dbf` + `.prj` + `.shx` + `.cpg`) by basename
+ * - Expands multi-layer `.zip` Shapefile archives into individual normalized GeoJSON layers
+ * - Normalizes GeoJSON, JSON GeoJSON, KML, KMZ alongside Shapefiles cleanly
+ */
+export async function readAndNormalizeGisFiles(files: File[]): Promise<
+  | { ok: true; layers: NormalizedGisLayerOutput[]; warnings: string[] }
+  | { ok: false; errorSomali: string }
+> {
+  if (!files || files.length === 0) {
+    return { ok: false, errorSomali: 'Fayl lama dooran.' };
+  }
+
+  const shpBundles = new Map<
+    string,
+    {
+      baseName: string;
+      shp?: File;
+      dbf?: File;
+      prj?: File;
+      cpg?: File;
+      shx?: File;
+    }
+  >();
+  const otherFiles: File[] = [];
+
+  for (const f of files) {
+    const m = /^(.+)\.(shp|dbf|prj|shx|cpg)$/i.exec(f.name);
+    if (m) {
+      const baseName = m[1];
+      const key = baseName.toLowerCase();
+      const ext = m[2].toLowerCase() as 'shp' | 'dbf' | 'prj' | 'shx' | 'cpg';
+      if (!shpBundles.has(key)) {
+        shpBundles.set(key, { baseName });
+      }
+      shpBundles.get(key)![ext] = f;
+    } else {
+      otherFiles.push(f);
+    }
+  }
+
+  const layers: NormalizedGisLayerOutput[] = [];
+  const warnings: string[] = [];
+
+  // Process grouped Shapefile companion bundles
+  for (const bundle of shpBundles.values()) {
+    if (!bundle.shp) {
+      return {
+        ok: false,
+        errorSomali: `Shapefile-ka "${bundle.baseName}" waxaa ka maqan faylka .shp (lama wada dooran .shp + .dbf + .prj).`,
+      };
+    }
+
+    const [shpBuffer, dbfBuffer, prjText, cpgText] = await Promise.all([
+      bundle.shp.arrayBuffer(),
+      bundle.dbf ? bundle.dbf.arrayBuffer() : Promise.resolve(null),
+      bundle.prj ? bundle.prj.text() : Promise.resolve(null),
+      bundle.cpg ? bundle.cpg.text() : Promise.resolve(null),
+    ]);
+
+    const parsed = parseShapefileBundle({
+      shpBuffer,
+      dbfBuffer,
+      prjText,
+      cpgText,
+      baseName: bundle.baseName,
+    });
+    if (parsed.ok === false) {
+      return parsed;
+    }
+    if (parsed.warnings.length > 0) {
+      warnings.push(...parsed.warnings);
+    }
+    layers.push({
+      fileName: bundle.shp.name,
+      fileText: JSON.stringify(parsed.geoJson),
+      rawJson: parsed.geoJson,
+      sourceFormat: 'shapefile',
+      detectedCrs: parsed.detectedCrs,
+      warnings: parsed.warnings,
+    });
+  }
+
+  // Process remaining files (.geojson, .json, .kml, .kmz, .zip)
+  for (const f of otherFiles) {
+    const lowerName = f.name.toLowerCase();
+    const buf = await f.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    const isZipHeader =
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      bytes[2] === 0x03 &&
+      bytes[3] === 0x04;
+
+    if (lowerName.endsWith('.zip') || lowerName.endsWith('.kmz') || isZipHeader) {
+      const zipRes = await normalizeZipArchiveToLayers(buf, f.name);
+      if (zipRes.ok === false) return zipRes;
+      zipRes.layers.forEach((lay) => {
+        if (lay.warnings && lay.warnings.length > 0) warnings.push(...lay.warnings);
+        layers.push(lay);
+      });
+    } else {
+      const single = await readAndNormalizeGisFile(f);
+      if (single.ok === false) return single;
+      if (single.warnings && single.warnings.length > 0) warnings.push(...single.warnings);
+      layers.push(single);
+    }
+  }
+
+  if (layers.length === 0) {
+    return {
+      ok: false,
+      errorSomali: 'Faylasha la doortay lagama helin wax lakab GIS ah.',
+    };
+  }
+
+  return { ok: true, layers, warnings };
 }

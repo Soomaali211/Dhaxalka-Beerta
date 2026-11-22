@@ -29,6 +29,7 @@ import {
   createAuditEntry,
   frameFromRing,
   normalizeCompassBearingMod180,
+  parseBlockColumnRowFromId,
   pointInPolygon,
   projectOntoBasisUV,
   segmentsIntersect,
@@ -1895,8 +1896,17 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
     };
   }
 
-  // Sort blocks North -> South then West -> East for clean sequential naming
-  rawBlocks.sort((a, b) => b.centerNorth - a.centerNorth || a.centerEast - b.centerEast);
+  // Assign real 1-based Column (C: West -> East) & Row (R: North -> South) coordinates
+  const uniqueCis = Array.from(new Set(rawBlocks.map((b) => b.ci))).sort((a, b) => a - b);
+  const uniqueRjs = Array.from(new Set(rawBlocks.map((b) => b.rj))).sort((a, b) => b - a);
+
+  const enrichedRawBlocks = rawBlocks
+    .map((blk) => {
+      const C = Math.max(1, uniqueCis.indexOf(blk.ci) + 1);
+      const R = Math.max(1, uniqueRjs.indexOf(blk.rj) + 1);
+      return { ...blk, C, R };
+    })
+    .sort((a, b) => a.R - b.R || a.C - b.C);
 
   const prebuiltBlocks: PrebuiltGeoJsonSubdivision['blocks'] = [];
   const prebuiltPlots: PrebuiltGeoJsonSubdivision['plots'] = [];
@@ -1906,18 +1916,20 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
   let halfPlotsCount = 0;
   let totalPlotsAreaSqM = 0;
 
-  rawBlocks.forEach((blk, bIdx) => {
-    const blockSeqName = `R${String(bIdx + 1).padStart(2, '0')}`;
+  enrichedRawBlocks.forEach((blk) => {
+    const blockSeqName = `C${blk.C}-R${blk.R}`;
     const blockRingLonLat = blk.blockRingUtm.map(inv);
     const blockAreaSqM = +Math.abs(shoelaceArea(blk.blockRingUtm)).toFixed(2);
 
     prebuiltBlocks.push({
       id: blockSeqName,
-      R: bIdx + 1,
-      C: 1,
+      R: blk.R,
+      C: blk.C,
       ringLonLat: blockRingLonLat,
       rawProperties: {
         block: blockSeqName,
+        C: blk.C,
+        R: blk.R,
         dherer_m: +Math.max(L, W).toFixed(2),
         ballac_m: +Math.min(L, W).toFixed(2),
         area_m2: blockAreaSqM,
@@ -2032,7 +2044,7 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
 
   const boundaryLonLat = boundaryCCW.map(inv);
   const boundaryItem: ParsedGeoItem = {
-    name: input.boundaryFileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Xuduudka Beerta',
+    name: input.boundaryFileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Xuduudka Beerta',
     type: 'Polygon',
     coords: boundaryLonLat,
   };
@@ -2046,6 +2058,9 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
       ]
     : [];
 
+  const preservedSpecialRoads =
+    input.previousState?.specialRoads || input.previousState?.params?.specialRoads || [];
+
   const nextParams: SubdivisionParams = {
     ...(input.previousState?.params || DEFAULT_SUBDIVISION_PARAMS),
     L: +Math.max(L, W).toFixed(2),
@@ -2058,6 +2073,7 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
     swap: swapSampleAxes,
     su: 0,
     sv: 0,
+    specialRoads: preservedSpecialRoads,
   };
 
   const base = createEmptyLandSubdivisionState();
@@ -2073,6 +2089,7 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
       sampleRingLonLatUsed && input.sampleBlockFileName
         ? `${input.sampleBlockFileName} (${appliedBearingDeg}°)`
         : `${W.toFixed(1)}m × ${L.toFixed(1)}m (${appliedBearingDeg}°)`,
+    specialRoads: preservedSpecialRoads,
     params: nextParams,
     prebuiltSubdivision: {
       sourceFileName: input.boundaryFileName,
@@ -2101,7 +2118,7 @@ export function runSameeNashqadWorkflow(input: SameeNashqadInput): SameeNashqadR
 }
 
 function inferNamedCategoryFromFileName(fileName: string): string | null {
-  const clean = fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '').toLowerCase();
+  const clean = fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '').toLowerCase();
   if (clean.includes('danguud')) return 'Danguud';
   if (clean.includes('tacab')) return 'Tacab';
   if (clean.includes('milgo')) return 'Milgo';
@@ -2555,7 +2572,7 @@ export function buildNashqadBeerState(
       const wadiItems: ParsedGeoItem[] = [];
       const wadiLinesLonLat: NonNullable<PrebuiltGeoJsonSubdivision['wadiLinesLonLat']> = [];
       wadisFiles.forEach((wf) => {
-        const baseName = wf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Dooxa';
+        const baseName = wf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Dooxa';
         wf.lines.forEach((ln, idx) => {
           const label = String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`);
           wadiItems.push({ name: label, type: 'Line', coords: ln.coordsRaw, rawProperties: ln.properties });
@@ -2574,7 +2591,7 @@ export function buildNashqadBeerState(
 
       const roadItems: ParsedGeoItem[] = [];
       roadsFiles.forEach((rf) => {
-        const baseName = rf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Waddo';
+        const baseName = rf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Waddo';
         rf.lines.forEach((ln, idx) => {
           roadItems.push({
             name: String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`),
@@ -2595,7 +2612,7 @@ export function buildNashqadBeerState(
 
       const specialAreaItems: ParsedGeoItem[] = [];
       specialAreaFiles.forEach((sf) => {
-        const baseName = sf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Aag Gaar Ah';
+        const baseName = sf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Aag Gaar Ah';
         sf.polygons.forEach((poly, idx) => {
           specialAreaItems.push({
             name: String(
@@ -2612,7 +2629,7 @@ export function buildNashqadBeerState(
       });
 
       const extraOverlayLayers: ExtraGeoJsonOverlayLayer[] = extraLayerFiles.map((ef, idx) => {
-        const cleanTitle = ef.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || `Lakab ${idx + 1}`;
+        const cleanTitle = ef.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || `Lakab ${idx + 1}`;
         const getFeatLabel = (props: Record<string, unknown>) => {
           const v = props.name ?? props.Name ?? props.magaca ?? props.label ?? props.id ?? props.ID;
           return v !== undefined && v !== null && String(v).trim() !== ''
@@ -2763,6 +2780,7 @@ export function buildNashqadBeerState(
 
   const prebuiltBlocks: PrebuiltGeoJsonSubdivision['blocks'] = [];
   const blockUtmRingsForLookup: { id: string; ringUtm: Point2D[]; centerUtm: Point2D }[] = [];
+  let duplicateSkippedCount = 0;
 
   blocksFiles.forEach((bf) => {
     if (dedicatedSampleBlockFile && bf.id === dedicatedSampleBlockFile.id && blocksFiles.length >= 2) {
@@ -2777,7 +2795,10 @@ export function buildNashqadBeerState(
       const dup = blockUtmRingsForLookup.find(
         (b) => Math.hypot(b.centerUtm[0] - cx, b.centerUtm[1] - cy) < 0.5
       );
-      if (dup) return;
+      if (dup) {
+        duplicateSkippedCount += 1;
+        return;
+      }
 
       const p = poly.properties || {};
       const rawId =
@@ -2785,16 +2806,26 @@ export function buildNashqadBeerState(
       let blockId =
         rawId !== undefined && rawId !== null && String(rawId).trim() !== ''
           ? String(rawId).trim()
-          : `R${String(prebuiltBlocks.length + 1).padStart(2, '0')}`;
+          : `C${prebuiltBlocks.length + 1}-R1`;
 
       if (prebuiltBlocks.some((b) => b.id === blockId)) {
+        duplicateSkippedCount += 1;
         blockId = `${blockId}_${prebuiltBlocks.length + 1}`;
       }
 
+      const parsedCr = parseBlockColumnRowFromId(blockId);
+      const explicitC = Number(p.C ?? p.c ?? p.col ?? p.Col);
+      const explicitR = Number(p.R ?? p.r ?? p.row ?? p.Row);
+      const blockC = Number.isFinite(explicitC) && explicitC > 0 ? Math.round(explicitC) : parsedCr?.C ?? 1;
+      const blockR =
+        Number.isFinite(explicitR) && explicitR > 0
+          ? Math.round(explicitR)
+          : parsedCr?.R ?? prebuiltBlocks.length + 1;
+
       prebuiltBlocks.push({
         id: blockId,
-        R: prebuiltBlocks.length + 1,
-        C: 1,
+        R: blockR,
+        C: blockC,
         ringLonLat: poly.ringRaw,
         rawProperties: {
           ...p,
@@ -2848,6 +2879,7 @@ export function buildNashqadBeerState(
           Math.abs(existing.areaSqM - areaSqM) < 2.0
       );
       if (coLocated) {
+        duplicateSkippedCount += 1;
         coLocated.props = { ...coLocated.props, ...enrichedProps };
         if (explicitNooca) {
           coLocated.explicitNooca = explicitNooca;
@@ -2994,7 +3026,7 @@ export function buildNashqadBeerState(
   const wadiItems: ParsedGeoItem[] = [];
   const wadiLinesLonLat: NonNullable<PrebuiltGeoJsonSubdivision['wadiLinesLonLat']> = [];
   wadisFiles.forEach((wf) => {
-    const baseName = wf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Dooxa';
+    const baseName = wf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Dooxa';
     wf.lines.forEach((ln, idx) => {
       const label = String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`);
       wadiItems.push({
@@ -3030,7 +3062,7 @@ export function buildNashqadBeerState(
   // 5. Roads / Waddooyinka Layer
   const roadItems: ParsedGeoItem[] = [];
   roadsFiles.forEach((rf) => {
-    const baseName = rf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Waddo';
+    const baseName = rf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Waddo';
     rf.lines.forEach((ln, idx) => {
       roadItems.push({
         name: String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`),
@@ -3052,7 +3084,7 @@ export function buildNashqadBeerState(
   // 6. Special Areas (`Aag gaar ah`) Layer
   const specialAreaItems: ParsedGeoItem[] = [];
   specialAreaFiles.forEach((sf) => {
-    const baseName = sf.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Aag Gaar Ah';
+    const baseName = sf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Aag Gaar Ah';
     sf.polygons.forEach((poly, idx) => {
       specialAreaItems.push({
         name: String(
@@ -3070,7 +3102,7 @@ export function buildNashqadBeerState(
 
   // 7. Extra GIS Overlay Layers (Points, Contours, Infrastructure, Additional Polygons in 20+ file batches)
   const extraOverlayLayers: ExtraGeoJsonOverlayLayer[] = extraLayerFiles.map((ef, idx) => {
-    const cleanTitle = ef.fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || `Lakab ${idx + 1}`;
+    const cleanTitle = ef.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || `Lakab ${idx + 1}`;
     const getFeatLabel = (props: Record<string, unknown>) => {
       const v = props.name ?? props.Name ?? props.magaca ?? props.label ?? props.id ?? props.ID;
       return v !== undefined && v !== null && String(v).trim() !== ''
@@ -3162,6 +3194,11 @@ export function buildNashqadBeerState(
     boundaryAreaSqM,
     standardPlotAreaSqM,
     sampleBlockAlignment: multiFileSampleAlignment,
+    duplicateSkippedCount,
+    conflictSummarySomali:
+      duplicateSkippedCount > 0
+        ? `${duplicateSkippedCount} xog oo isku-mid/nuqul ah waa la mideeyey ama laga reebay.`
+        : undefined,
   };
 
   const base = createEmptyLandSubdivisionState();
@@ -3169,7 +3206,7 @@ export function buildNashqadBeerState(
     boundaryFiles.length > 0 && boundaryRingLonLat
       ? [
           {
-            name: boundaryFiles[0].fileName.replace(/\.(geo)?json$|\.(kml|kmz)$/i, '') || 'Xuduudka Beerta',
+            name: boundaryFiles[0].fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Xuduudka Beerta',
             type: 'Polygon',
             coords: boundaryRingLonLat,
           },

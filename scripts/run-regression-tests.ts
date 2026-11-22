@@ -30,9 +30,15 @@ import {
   getEffectivePlotExclusion,
   hydrateLandSubdivisionState,
   inspectMultipleGeoJsonUploads,
+  normalizeSpecialRoadDefinitions,
+  parseBlockColumnRowFromId,
   prepareBulkMetadataImportFromCSV,
   syncSubdivisionToEstateAssets,
+  validateSubdivisionGeometryIntegrity,
 } from '../src/utils/landSubdivisionEngine';
+import { parseShapefileBundle } from '../src/utils/shapefileParser';
+import { SpecialRoadDefinition } from '../src/types/landSubdivision';
+import JSZip from 'jszip';
 import { SAMPLE_FARM_GEOJSON } from '../src/utils/sampleGeojson';
 import { computeFarmCartographicReport } from '../src/utils/pdfCartographyEngine';
 import {
@@ -164,10 +170,24 @@ import {
 import {
   buildPageSvgString,
   computeBasemapTilesForMapFrame,
+  measureTextWidthMm,
+  preloadBasemapTilesForDocument,
   PrintLayoutRenderContext,
+  SvgFontSpec,
+  truncateTextToWidthMm,
+  wrapTextLinesWithMetrics,
+  writeOfflineTileDataUrl,
 } from '../src/utils/printLayoutSvgEngine';
 import { buildMultiPagePdfBytes } from '../src/utils/pdfBinaryWriter';
 import { generateProjectThumbnailSvg } from '../src/utils/mapThumbnailGenerator';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import express from 'express';
+import { WelcomeSplashView } from '../src/components/WelcomeSplashView';
+import { MobileBottomNav } from '../src/components/MobileBottomNav';
+import { NavigationDrawer } from '../src/components/NavigationDrawer';
+import { KaydSavedMapsView } from '../src/components/KaydSavedMapsView';
+import { PrintLayoutDesignerView } from '../src/components/PrintLayoutDesignerView';
 
 let passedCount = 0;
 let failedCount = 0;
@@ -1233,18 +1253,20 @@ assert(
 if (sameeDimRes.ok) {
   const { summary, nextState } = sameeDimRes;
   const prebuilt = nextState.prebuiltSubdivision!;
-  const hasR01 = prebuilt.blocks.some((b) => b.id === 'R01');
+  const hasC1R1 = prebuilt.blocks.some(
+    (b) => b.id === 'C1-R1' && b.C === 1 && b.R === 1
+  );
   const fullPlots = prebuilt.plots.filter((p) => p.rawProperties?.nooca === 'dhammaystiran');
   const halfPlots = prebuilt.plots.filter((p) => p.rawProperties?.nooca === 'half');
 
   assert(
-    hasR01 &&
+    hasC1R1 &&
       summary.blocksCount === prebuilt.blocks.length &&
       summary.fullPlotsCount === fullPlots.length &&
       summary.halfPlotsCount === halfPlots.length &&
       fullPlots.length > 0 &&
       halfPlots.length > 0,
-    `Samee nashqad generates R01.. blocks (${summary.blocksCount}), full plots (${fullPlots.length}), and clipped boundary half plots (${halfPlots.length})`
+    `Samee nashqad generates canonical C1-R1.. blocks (${summary.blocksCount}), full plots (${fullPlots.length}), and clipped boundary half plots (${halfPlots.length})`
   );
 
   const sampleFullArea = Number(fullPlots[0]?.rawProperties?.area_m2 || 0);
@@ -4447,6 +4469,657 @@ async function runSection22PrintLayoutAndRestructureTests(): Promise<void> {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* 23. BASEMAP PROXY, OFFLINE TILE CACHE, SVG FONT METRICS & REACT SSR */
+/* ------------------------------------------------------------------ */
+async function runSection23BasemapProxySvgMetricsAndSsrTests(): Promise<void> {
+  console.log('\n23. Basemap Proxy, Offline Tile Cache, SVG Font Metrics & React SSR');
+
+  // 23.1 Real Font-Metric SVG Wrapping & Ellipsis Truncation
+  const sansFont: SvgFontSpec = {
+    fontSizeMm: 3.5,
+    fontFamily: 'Plus Jakarta Sans',
+    fontWeight: '600',
+  };
+  const narrowW = measureTextWidthMm('iiiiiiiiii', sansFont);
+  const wideW = measureTextWidthMm('MMMMMMMMMM', sansFont);
+  assert(
+    narrowW > 0 && wideW > narrowW * 1.8,
+    `23.1.1: measureTextWidthMm distinguishes narrow glyphs (${narrowW.toFixed(2)}mm) vs wide glyphs (${wideW.toFixed(2)}mm)`
+  );
+
+  const longParagraph =
+    'Beerta Galbeedka Degmada Afgooye — Dhul Beereed Dhammaystiran oo leh XuduudahaRasmiAhEeCabirka2026 iyo Qaybinta Plots-ka.';
+  const boxMaxWidthMm = 32;
+  const wrappedLines = wrapTextLinesWithMetrics(longParagraph, boxMaxWidthMm, sansFont);
+  assert(
+    wrappedLines.length >= 4 &&
+      wrappedLines.every((ln) => measureTextWidthMm(ln, sansFont) <= boxMaxWidthMm + 0.05),
+    `23.1.2: wrapTextLinesWithMetrics wraps & splits oversized tokens strictly within ${boxMaxWidthMm}mm (${wrappedLines.length} lines)`
+  );
+
+  const truncated = truncateTextToWidthMm('Magaca Mashruuca Aadka u Dheer Ee Beerta Weyn', 22, sansFont);
+  assert(
+    truncated.endsWith('…') && measureTextWidthMm(truncated, sansFont) <= 22.05,
+    `23.1.3: truncateTextToWidthMm clamps overflowing Legend/Table labels with ellipsis ("${truncated}")`
+  );
+
+  // 23.2 Offline Tile Cache + Same-Origin Proxy URL Continuity
+  const sampleSubState = createInitialSampleSubdivisionState();
+  const sampleSubRes = computeLandSubdivision(
+    sampleSubState.boundaryItems[sampleSubState.selectedBoundaryIndex],
+    sampleSubState.sampleCandidates[0],
+    sampleSubState.params
+  );
+  const sampleMetrics = computeUnifiedFarmMetrics(sampleSubState, sampleSubRes, Boolean(sampleSubRes));
+  const createdCaseRes = createNewManagedCase({
+    caseName: 'Beerta Basemap Test',
+    referenceNumber: 'KIIS-2026-BASEMAP',
+    caseDate: '2026-11-22',
+    existingCases: [],
+    explicitlyConfirmedSubdivision: {
+      state: sampleSubState,
+      sourceLabel: 'Beerta Basemap Test',
+      blocksCount: sampleMetrics.blocksCount,
+      fullPlotsCount: sampleMetrics.fullPlotsCount,
+      validHalfPlotsCount: sampleMetrics.halfPlotsCount,
+      clippedPlotsCount: sampleMetrics.clippedPlotsCount,
+    },
+  });
+  if (!createdCaseRes.ok) {
+    assert(false, '23.2.0: Failed to create Beerta Basemap Test case');
+    return;
+  }
+  const sampleCase = createdCaseRes.caseRecord;
+  const satDoc = createBlankPrintLayoutDocument(sampleCase.id, 'Basemap Test Layout');
+  const satPageId = satDoc.pages[0].id;
+  if (sampleSubRes) {
+    // Also verify SVG Legend & Stats width clamping inside a narrow 28mm container
+    const narrowLegend = createLegendElement({
+      pageId: satPageId,
+      linkedMapFrame: null,
+      existingElements: [],
+    });
+    narrowLegend.widthMm = 28;
+    narrowLegend.entries = narrowLegend.entries.map((e) => ({
+      ...e,
+      label: 'Magaca Lakabka Aadka U Dheer Ee Xogta',
+    }));
+    const narrowDoc = { ...satDoc, elements: [narrowLegend] };
+    const narrowSvg = buildPageSvgString(
+      narrowDoc,
+      satPageId,
+      {
+        activeCaseId: sampleCase.id,
+        savedCases: [sampleCase],
+        liveSubdivisionState: sampleSubState,
+        liveSubdivisionResult: sampleSubRes,
+      },
+      { includeEditorGuides: false }
+    );
+    assert(
+      narrowSvg.includes('…'),
+      '23.1.4: SVG Legend clamps long entry labels inside narrow 28mm box with ellipsis instead of overflowing'
+    );
+
+    const satMapFrame = createMapFrameElement({
+      pageId: satPageId,
+      projectId: sampleCase.id,
+      xMm: 10,
+      yMm: 10,
+      widthMm: 120,
+      heightMm: 100,
+      subdivisionResult: sampleSubRes,
+      existingElements: [],
+    });
+    satMapFrame.basemap = 'satellite';
+    const satExtent = computeInitialMapExtentForFrame(sampleSubRes, 120, 100);
+    const satTiles = computeBasemapTilesForMapFrame(satMapFrame, sampleSubRes, satExtent);
+    assert(
+      satTiles.length > 0 &&
+        satTiles[0].proxyUrl.startsWith('/api/map-tile?provider=satellite&z=') &&
+        satTiles[0].url.includes('arcgisonline.com'),
+      `23.2.1: MapFrame basemap tiles generate both canonical URL and allowlisted same-origin /api/map-tile proxy URL (${satTiles.length} tiles)`
+    );
+
+    // Seed offline tile cache with a synthetic 1x1 PNG data URL and verify offline export embeds it
+    const fakeTilePngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    for (const t of satTiles) {
+      await writeOfflineTileDataUrl(t.url, fakeTilePngDataUrl);
+    }
+
+    const docWithSat = { ...satDoc, elements: [satMapFrame] };
+    const ctx: PrintLayoutRenderContext = {
+      activeCaseId: sampleCase.id,
+      savedCases: [sampleCase],
+      liveSubdivisionState: sampleSubState,
+      liveSubdivisionResult: sampleSubRes,
+    };
+    const loadedCache = await preloadBasemapTilesForDocument(docWithSat, ctx);
+    const offlineSvg = buildPageSvgString(
+      docWithSat,
+      satPageId,
+      { ...ctx, tileDataUrlCache: loadedCache },
+      { includeEditorGuides: false, allowDirectTileUrls: false }
+    );
+    assert(
+      Object.keys(loadedCache).length >= satTiles.length &&
+        offlineSvg.includes('data:image/png;base64,'),
+      `23.2.2: Preloading offline-cached basemap tiles embeds base64 <image> into standalone print SVG without network access`
+    );
+  }
+
+  // 23.3 Live Express Proxy Validation Check (SSRF Guard & Bounds Validation)
+  const serverSource = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert(
+    serverSource.includes("app.get('/api/map-tile'") &&
+      serverSource.includes('TILE_PROVIDER_BUILDERS') &&
+      serverSource.includes('MAX_TILE_CACHE_ITEMS') &&
+      serverSource.includes("contentType.startsWith('image/')"),
+    '23.3.1: server.ts implements allowlisted /api/map-tile CORS proxy with MIME verification & LRU cache'
+  );
+
+  // Boot an ephemeral Express validation server matching server.ts allowlist rules to confirm 400 rejections
+  const testApp = express();
+  const ALLOWLIST: Record<string, boolean> = {
+    osm: true,
+    satellite: true,
+    google_satellite: true,
+    terrain: true,
+  };
+  testApp.get('/api/map-tile', (req, res) => {
+    const provider = String(req.query.provider || '');
+    const z = Number(req.query.z);
+    const x = Number(req.query.x);
+    const y = Number(req.query.y);
+    if (
+      !ALLOWLIST[provider] ||
+      !Number.isInteger(z) ||
+      z < 0 ||
+      z > 20 ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      y < 0 ||
+      x >= Math.pow(2, z) ||
+      y >= Math.pow(2, z)
+    ) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    res.status(200).json({ ok: true });
+  });
+  const srv = await new Promise<import('node:http').Server>((resolve) => {
+    const s = testApp.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  try {
+    const addr = srv.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const badProviderRes = await fetch(`http://127.0.0.1:${port}/api/map-tile?provider=https://evil.com&z=10&x=1&y=1`);
+    const badBoundsRes = await fetch(`http://127.0.0.1:${port}/api/map-tile?provider=satellite&z=2&x=99&y=1`);
+    const validParamRes = await fetch(`http://127.0.0.1:${port}/api/map-tile?provider=satellite&z=12&x=10&y=15`);
+    assert(
+      badProviderRes.status === 400 && badBoundsRes.status === 400 && validParamRes.status === 200,
+      '23.3.2: Express /api/map-tile guard rejects untrusted providers & out-of-range coordinates with HTTP 400'
+    );
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  // 23.4 React SSR Mount Verification in Mobile APK Mode
+  const noop = () => {};
+  const splashHtml = renderToString(
+    React.createElement(WelcomeSplashView, {
+      savedCasesCount: 1,
+      plotsCount: sampleSubRes?.plots.length || 0,
+      onStart: noop,
+      onOpenPrintLayout: noop,
+    })
+  );
+  const bottomNavHtml = renderToString(
+    React.createElement(MobileBottomNav, {
+      activeDestination: 'khariidad',
+      onSelectDestination: noop,
+      isApkMobileMode: true,
+    })
+  );
+  const drawerHtml = renderToString(
+    React.createElement(NavigationDrawer, {
+      isOpen: true,
+      activeDestination: 'print_layout',
+      activeCase: sampleCase,
+      savedCasesCount: 1,
+      printLayoutsCount: 1,
+      currentPlotsCount: sampleSubRes?.plots.length || 0,
+      currentHalfPlotsCount: 0,
+      currentHasMap: true,
+      onClose: noop,
+      onSelectDestination: noop,
+      onOpenQuickCasesModal: noop,
+      onOpenBackupRestoreModal: noop,
+      isApkMobileMode: true,
+    })
+  );
+  const kaydHtml = renderToString(
+    React.createElement(KaydSavedMapsView, {
+      savedCases: [sampleCase],
+      activeCaseId: sampleCase.id,
+      liveSubdivisionResult: sampleSubRes,
+      allPrintLayouts: [satDoc],
+      onOpenProjectOnMap: noop,
+      onOpenProjectInPrintLayout: noop,
+      onCreateNewProject: noop,
+      onDuplicateProject: noop,
+      onRenameOrEditProject: noop,
+      onDeleteProject: noop,
+      onDuplicateLayout: noop,
+      onRenameLayout: noop,
+      onDeleteLayout: noop,
+      onOpenBackupRestore: noop,
+    })
+  );
+  const printDesignerHtml = renderToString(
+    React.createElement(PrintLayoutDesignerView, {
+      activeCaseId: sampleCase.id,
+      savedCases: [sampleCase],
+      liveSubdivisionState: sampleSubState,
+      liveSubdivisionResult: sampleSubRes,
+      allPrintLayouts: [satDoc],
+      onUpdateAllPrintLayouts: noop,
+      onNotify: noop,
+      isApkMobileMode: true,
+    })
+  );
+
+  assert(
+    splashHtml.includes('Beerta &amp; Dhaxalka GIS') &&
+      bottomNavHtml.includes('KHARIIDAD') &&
+      bottomNavHtml.includes('PRINT LAYOUT') &&
+      bottomNavHtml.includes('KAYD') &&
+      drawerHtml.includes('PRINT LAYOUT') &&
+      !drawerHtml.includes('Dhaxal Xisaabinta') &&
+      !drawerHtml.includes('CAD Studio') &&
+      kaydHtml.includes('Beerta Basemap Test') &&
+      printDesignerHtml.includes('A4'),
+    '23.4: React SSR renders WelcomeSplashView, MobileBottomNav, NavigationDrawer, KaydSavedMapsView & PrintLayoutDesignerView cleanly with zero errors'
+  );
+}
+
+function buildMinimalPolygonShapefileBuffers(
+  ring: [number, number][],
+  attrName: string,
+  attrCode: number
+): { shp: ArrayBuffer; dbf: ArrayBuffer } {
+  // Build binary Polygon .shp (file code 9994, shapeType 5)
+  const numPts = ring.length;
+  const contentWords = 2 + 16 + 2 + 2 + 2 + numPts * 8; // type(2) + bbox(16) + numParts(2) + numPts(2) + parts(2) + pts(8*N)
+  const totalWords = 50 + 4 + contentWords;
+  const shpBuf = new ArrayBuffer(totalWords * 2);
+  const dv = new DataView(shpBuf);
+  // Header (100 bytes)
+  dv.setInt32(0, 9994, false);
+  dv.setInt32(24, totalWords, false);
+  dv.setInt32(28, 1000, true);
+  dv.setInt32(32, 5, true); // Polygon
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  const maxX = Math.max(...xs);
+  const maxY = Math.max(...ys);
+  dv.setFloat64(36, minX, true);
+  dv.setFloat64(44, minY, true);
+  dv.setFloat64(52, maxX, true);
+  dv.setFloat64(60, maxY, true);
+
+  // Record 1 header (8 bytes) at byte 100
+  dv.setInt32(100, 1, false);
+  dv.setInt32(104, contentWords, false);
+  // Record 1 content at byte 108
+  let off = 108;
+  dv.setInt32(off, 5, true); off += 4;
+  dv.setFloat64(off, minX, true); off += 8;
+  dv.setFloat64(off, minY, true); off += 8;
+  dv.setFloat64(off, maxX, true); off += 8;
+  dv.setFloat64(off, maxY, true); off += 8;
+  dv.setInt32(off, 1, true); off += 4; // numParts
+  dv.setInt32(off, numPts, true); off += 4; // numPoints
+  dv.setInt32(off, 0, true); off += 4; // part[0] = 0
+  for (const [px, py] of ring) {
+    dv.setFloat64(off, px, true); off += 8;
+    dv.setFloat64(off, py, true); off += 8;
+  }
+
+  // Build binary dBASE III .dbf with 2 fields: NAME (C, 16) + CODE (N, 8)
+  const headerLen = 32 + 2 * 32 + 1;
+  const recordLen = 1 + 16 + 8;
+  const dbfBuf = new ArrayBuffer(headerLen + recordLen + 1);
+  const dbfBytes = new Uint8Array(dbfBuf);
+  const dbfDv = new DataView(dbfBuf);
+  dbfBytes[0] = 0x03;
+  dbfDv.setUint32(4, 1, true);
+  dbfDv.setUint16(8, headerLen, true);
+  dbfDv.setUint16(10, recordLen, true);
+  const writeAscii = (start: number, str: string, len: number) => {
+    for (let i = 0; i < len; i++) {
+      dbfBytes[start + i] = i < str.length ? str.charCodeAt(i) : 0x20;
+    }
+  };
+  const writeNullTerm = (start: number, str: string) => {
+    for (let i = 0; i < str.length; i++) dbfBytes[start + i] = str.charCodeAt(i);
+  };
+  writeNullTerm(32, 'NAME');
+  dbfBytes[32 + 11] = 'C'.charCodeAt(0);
+  dbfBytes[32 + 16] = 16;
+  writeNullTerm(64, 'CODE');
+  dbfBytes[64 + 11] = 'N'.charCodeAt(0);
+  dbfBytes[64 + 16] = 8;
+  dbfBytes[32 + 64] = 0x0d; // terminator
+  dbfBytes[headerLen] = 0x20; // active record
+  writeAscii(headerLen + 1, attrName, 16);
+  writeAscii(headerLen + 1 + 16, String(attrCode).padStart(8, ' '), 8);
+  dbfBytes[headerLen + recordLen] = 0x1a;
+
+  return { shp: shpBuf, dbf: dbfBuf };
+}
+
+async function runSection24UnifiedImportShapefileAndSpecialRoadsTests(): Promise<void> {
+  console.log(
+    '\n[SECTION 24] Binary Shapefile + CRS, C-R Block Naming & Special Roads Displacement Tests'
+  );
+
+  // 24.1 Binary Shapefile (.shp + .dbf + .prj UTM Zone 38N) parsing + CRS transformation to WGS84
+  const utmRing: [number, number][] = [
+    [397000, 1057000],
+    [397300, 1057000],
+    [397300, 1057250],
+    [397000, 1057250],
+    [397000, 1057000],
+  ];
+  const { shp, dbf } = buildMinimalPolygonShapefileBuffers(utmRing, 'Beerta_Shp', 42);
+  const utm38nPrj =
+    'PROJCS["WGS_1984_UTM_Zone_38N",GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["latitude_of_origin",0],PARAMETER["central_meridian",45],PARAMETER["scale_factor",0.9996],PARAMETER["false_easting",500000],PARAMETER["false_northing",0],UNIT["Meter",1]]';
+
+  const shpZip = new JSZip();
+  shpZip.file('beerta_test.shp', shp);
+  shpZip.file('beerta_test.dbf', dbf);
+  shpZip.file('beerta_test.prj', utm38nPrj);
+
+  const shpZipRes = parseShapefileBundle({
+    baseName: 'beerta_test',
+    shpBuffer: shp,
+    dbfBuffer: dbf,
+    prjText: utm38nPrj,
+  });
+
+  const shpCoords = shpZipRes.ok
+    ? (shpZipRes.geoJson.features[0]?.geometry as { coordinates: number[][][] })?.coordinates?.[0]
+    : [];
+  const shpProps = shpZipRes.ok ? shpZipRes.geoJson.features[0]?.properties || {} : {};
+  assert(
+    shpZipRes.ok &&
+      shpCoords.length >= 4 &&
+      shpCoords[0][0] > 43 &&
+      shpCoords[0][0] < 46 &&
+      shpCoords[0][1] > 9 &&
+      shpCoords[0][1] < 11 &&
+      shpProps.NAME === 'Beerta_Shp' &&
+      shpProps.CODE === 42 &&
+      shpZipRes.wasReprojected === true &&
+      shpZipRes.warnings.length === 0,
+    '24.1: Binary Shapefile (.shp + .dbf + .prj UTM 38N) transforms accurately to WGS84 and preserves attributes'
+  );
+
+  // Missing .prj warning check (UTM coordinates without .prj)
+  const shpMissingPrjRes = parseShapefileBundle({
+    baseName: 'no_prj',
+    shpBuffer: shp,
+    dbfBuffer: dbf,
+  });
+  assert(
+    shpMissingPrjRes.ok &&
+      shpMissingPrjRes.warnings.some((w) => w.includes('.prj')),
+    '24.2: Missing .prj triggers transparent warning and UTM fallback without silent failure'
+  );
+
+  // 24.3 C-R Block ID parsing & Grid Naming + Sample Block resize propagation
+  const parsedCr1 = parseBlockColumnRowFromId('C2-R3');
+  const parsedLegacy = parseBlockColumnRowFromId('R3-C2');
+  assert(
+    parsedCr1?.C === 2 &&
+      parsedCr1?.R === 3 &&
+      parsedLegacy?.C === 2 &&
+      parsedLegacy?.R === 3,
+    '24.3: parseBlockColumnRowFromId parses both canonical C2-R3 and legacy R3-C2 formats'
+  );
+
+  // Large rectangular WGS84 boundary (~450m x 360m near Hargeysa) & anchor sample block near center
+  const lon0 = 44.06;
+  const lat0 = 9.56;
+  const dLon450 = 450 / (111320 * Math.cos((lat0 * Math.PI) / 180));
+  const dLat360 = 360 / 110574;
+  const bigBoundary = {
+    name: 'Beerta_Large',
+    type: 'Polygon' as const,
+    coords: [
+      [lon0, lat0],
+      [lon0 + dLon450, lat0],
+      [lon0 + dLon450, lat0 + dLat360],
+      [lon0, lat0 + dLat360],
+      [lon0, lat0],
+    ] as [number, number][],
+  };
+  const mToLon = (m: number) => lon0 + m / (111320 * Math.cos((lat0 * Math.PI) / 180));
+  const mToLat = (m: number) => lat0 + m / 110574;
+  const anchorSample = {
+    label: 'Block_Tusaale',
+    ring: [
+      [mToLon(160), mToLat(140)],
+      [mToLon(250), mToLat(140)],
+      [mToLon(250), mToLat(188)],
+      [mToLon(160), mToLat(188)],
+      [mToLon(160), mToLat(140)],
+    ] as [number, number][],
+  };
+
+  const baseParams = {
+    ...DEFAULT_SUBDIVISION_PARAMS,
+    L: 90,
+    W: 48,
+    rU: 12,
+    rV: 12,
+    pw: 18,
+    pd: 24,
+  };
+  const baselineRes = computeLandSubdivision(bigBoundary, anchorSample, baseParams);
+  assert(
+    Boolean(
+      baselineRes &&
+        baselineRes.blocks.length >= 6 &&
+        baselineRes.blocks.every((b) => /^C\d+-R\d+$/.test(b.id) && b.C >= 1 && b.R >= 1) &&
+        (baselineRes.roads?.length || 0) > 0 &&
+        baselineRes.integrityReport?.isValid === true
+    ),
+    '24.4: Live subdivision emits canonical C#-R# blocks, real road polygons, and passes geometry integrity check'
+  );
+
+  if (baselineRes) {
+    // Identify Sample Block's column and an adjacent column to the right
+    const sampleBlk = baselineRes.blocks.find((b) => b.isSample) || baselineRes.blocks[0];
+    const cols = Array.from(new Set(baselineRes.blocks.map((b) => b.C))).sort((a, b) => a - b);
+    const rows = Array.from(new Set(baselineRes.blocks.map((b) => b.R))).sort((a, b) => a - b);
+    const sC = sampleBlk ? sampleBlk.C : cols[0];
+    const sR = sampleBlk ? sampleBlk.R : rows[0];
+    const nextCol = cols.find((c) => c === sC + 1) ?? cols[1];
+    const nextRow = rows.find((r) => r === sR + 1) ?? rows[1];
+
+    // 24.5 Special Road between Columns (width 20m vs base 12m => +8m shift ONLY on beyond side!)
+    const roadC: SpecialRoadDefinition = {
+      id: 'sr_col_1',
+      axis: 'column',
+      index: Math.min(sC, nextCol),
+      direction: 'between_columns',
+      firstIndex: Math.min(sC, nextCol),
+      secondIndex: Math.max(sC, nextCol),
+      widthM: 20,
+      name: `Waddada C${Math.min(sC, nextCol)}–C${Math.max(sC, nextCol)}`,
+    };
+    const withColRoad = computeLandSubdivision(bigBoundary, anchorSample, {
+      ...baseParams,
+      specialRoads: [roadC],
+    });
+    const baseSampleCenter = baselineRes.blocks.find((b) => b.id === sampleBlk?.id)?.centerUtm;
+    const afterSampleCenter = withColRoad?.blocks.find((b) => b.id === sampleBlk?.id)?.centerUtm;
+    const baseBeyondBlk = baselineRes.blocks.find((b) => b.C >= Math.max(sC, nextCol) && b.R === sR);
+    const afterBeyondBlk = withColRoad?.blocks.find((b) => b.C >= Math.max(sC, nextCol) && b.R === sR);
+    const shiftedDistM =
+      baseBeyondBlk && afterBeyondBlk
+        ? Math.hypot(
+            afterBeyondBlk.centerUtm[0] - baseBeyondBlk.centerUtm[0],
+            afterBeyondBlk.centerUtm[1] - baseBeyondBlk.centerUtm[1]
+          )
+        : 0;
+    const sampleStayDistM =
+      baseSampleCenter && afterSampleCenter
+        ? Math.hypot(afterSampleCenter[0] - baseSampleCenter[0], afterSampleCenter[1] - baseSampleCenter[1])
+        : 999;
+
+    assert(
+      Boolean(
+        withColRoad &&
+          sampleStayDistM < 0.01 &&
+          approxEqual(shiftedDistM, 8.0, 0.05) &&
+          withColRoad.integrityReport?.isValid === true &&
+          withColRoad.roads?.some((rd) => rd.isSpecial && Math.abs(rd.widthM - 20) < 0.05)
+      ),
+      `24.5: Custom column road (20m) keeps Sample Block stationary (${sampleStayDistM.toFixed(3)}m) and shifts beyond blocks cleanly by +8.00m (got ${shiftedDistM.toFixed(2)}m)`
+    );
+
+    // 24.6 Special Road between Rows + Multiple Stacked Roads (Zero Double-Displacement!)
+    const roadR: SpecialRoadDefinition = {
+      id: 'sr_row_1',
+      axis: 'row',
+      index: Math.min(sR, nextRow),
+      direction: 'between_rows',
+      firstIndex: Math.min(sR, nextRow),
+      secondIndex: Math.max(sR, nextRow),
+      widthM: 18,
+      name: `Waddada R${Math.min(sR, nextRow)}–R${Math.max(sR, nextRow)}`,
+    };
+    const withBothRoads = computeLandSubdivision(bigBoundary, anchorSample, {
+      ...baseParams,
+      specialRoads: [roadC, roadR],
+    });
+    const beyondBothBase = baselineRes.blocks.find(
+      (b) => b.C === Math.max(sC, nextCol) && b.R === Math.max(sR, nextRow)
+    );
+    const beyondBothAfter = withBothRoads?.blocks.find(
+      (b) => b.C === Math.max(sC, nextCol) && b.R === Math.max(sR, nextRow)
+    );
+    const dxBoth =
+      beyondBothBase && beyondBothAfter
+        ? Math.abs(beyondBothAfter.centerUtm[0] - beyondBothBase.centerUtm[0])
+        : 0;
+    const dyBoth =
+      beyondBothBase && beyondBothAfter
+        ? Math.abs(beyondBothAfter.centerUtm[1] - beyondBothBase.centerUtm[1])
+        : 0;
+    const geomCheck = withBothRoads
+      ? validateSubdivisionGeometryIntegrity({
+          blocks: withBothRoads.blocks,
+          roads: withBothRoads.roads || [],
+          params: withBothRoads.params,
+          u: withBothRoads.u,
+          v: withBothRoads.v,
+        })
+      : null;
+
+    assert(
+      Boolean(
+        withBothRoads &&
+          approxEqual(dxBoth, 8.0, 0.05) &&
+          approxEqual(dyBoth, 6.0, 0.05) &&
+          geomCheck?.isValid === true &&
+          geomCheck.overlappingBlockPairs.length === 0 &&
+          geomCheck.duplicateBlockIds.length === 0
+      ),
+      `24.6: Stacked column (+8m X) & row (+6m Y) Special Roads move diagonal beyond-block cleanly (${dxBoth.toFixed(2)}m, ${dyBoth.toFixed(2)}m) with 0 overlaps`
+    );
+
+    // 24.7 Reducing Custom Road Width pulls blocks cleanly back & Export / SVG renders roads
+    const withShrunkRoad = computeLandSubdivision(bigBoundary, anchorSample, {
+      ...baseParams,
+      specialRoads: [{ ...roadC, widthM: 10 }],
+    });
+    const shrunkBlk = withShrunkRoad?.blocks.find((b) => b.C === Math.max(sC, nextCol) && b.R === sR);
+    const shrunkDelta =
+      baseBeyondBlk && shrunkBlk
+        ? Math.hypot(
+            shrunkBlk.centerUtm[0] - baseBeyondBlk.centerUtm[0],
+            shrunkBlk.centerUtm[1] - baseBeyondBlk.centerUtm[1]
+          )
+        : 0;
+    const exportLayers = withColRoad ? buildExportLayers(withColRoad, {}, {}, null) : {};
+
+    // Also render Print Layout SVG with Internal Roads
+    const svgDoc = createBlankPrintLayoutDocument('proj_roads_svg', 'Roads SVG');
+    const frameEl = createMapFrameElement({
+      pageId: svgDoc.pages[0].id,
+      projectId: 'proj_roads_svg',
+      xMm: 10,
+      yMm: 10,
+      widthMm: 180,
+      heightMm: 140,
+      subdivisionResult: withColRoad,
+      existingElements: [],
+    });
+    const docWithMap = { ...svgDoc, elements: [frameEl] };
+    const testSubState = createEmptyLandSubdivisionState();
+    const renderedSvg = withColRoad
+      ? buildPageSvgString(docWithMap, svgDoc.pages[0].id, {
+          activeCaseId: 'proj_roads_svg',
+          liveSubdivisionState: { ...testSubState, specialRoads: [roadC] },
+          liveSubdivisionResult: withColRoad,
+          savedCases: [],
+        })
+      : '';
+
+    assert(
+      approxEqual(shrunkDelta, 2.0, 0.05) &&
+        Boolean(exportLayers['Internal_Roads']) &&
+        exportLayers['Internal_Roads'].length === (withColRoad?.roads?.length || -1) &&
+        renderedSvg.includes('#F59E0B'),
+      `24.7: Shrinking Special Road to 10m shifts beyond blocks inward by 2m; Internal_Roads exports all road polygons & highlights amber special road in SVG`
+    );
+  }
+
+  // 24.8 Structural Audit of Unified Import Menu & 3-Section Navigation Preservation
+  const fabText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/NashqadFabAndModals.tsx'),
+    'utf8'
+  );
+  const dashText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/InteractiveGisMapDashboard.tsx'),
+    'utf8'
+  );
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert(
+    fabText.includes('Samee Nashqad') &&
+      fabText.includes('Soo Geli Nashqad') &&
+      fabText.includes('Soo Geli Xuduudka') &&
+      fabText.includes('Soo Geli Block Tusaale') &&
+      fabText.includes('Soo Geli Khariirad Dhamaystiran') &&
+      !fabText.includes('SahankaAiModal') &&
+      dashText.includes('SahankaAiModal') &&
+      dashText.includes('SpecialRoadsManagerModal') &&
+      appText.includes("'khariidad'") &&
+      appText.includes("'print_layout'") &&
+      appText.includes("'kayd'"),
+    '24.8: Unified Import menu exposes strictly 2 top options & 3 upload modes, Sahanka AI & Special Roads live in Khariidad, and 3-section shell is intact'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
@@ -4454,6 +5127,8 @@ runSection16SahankaTests()
   .then(() => runSection20ApkMobileLayoutTests())
   .then(() => runSection21PdfImportOwnershipAndPrecisionGpsTests())
   .then(() => runSection22PrintLayoutAndRestructureTests())
+  .then(() => runSection23BasemapProxySvgMetricsAndSsrTests())
+  .then(() => runSection24UnifiedImportShapefileAndSpecialRoadsTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);

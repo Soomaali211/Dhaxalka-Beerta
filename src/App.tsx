@@ -22,7 +22,7 @@ import { MobileTopAppBar, PrimaryDestination } from './components/MobileTopAppBa
 import { NavigationDrawer } from './components/NavigationDrawer';
 import { BackupRestoreModal, BackupRestoreMode } from './components/BackupRestoreModal';
 import { SavedCasesModal } from './components/SavedCasesModal';
-import { readAndNormalizeGisFile } from './utils/kmlAndGeoJsonParser';
+import { readAndNormalizeGisFile, readAndNormalizeGisFiles } from './utils/kmlAndGeoJsonParser';
 
 import {
   CaseExportMetadata,
@@ -426,10 +426,15 @@ export default function App() {
       subdivisionState.selectedSampleIndex >= 0
         ? subdivisionState.sampleCandidates[subdivisionState.selectedSampleIndex] || null
         : null;
+    const effectiveParams = {
+      ...subdivisionState.params,
+      specialRoads:
+        subdivisionState.specialRoads ?? subdivisionState.params.specialRoads,
+    };
     return computeLandSubdivision(
       bItem,
       sCand,
-      subdivisionState.params,
+      effectiveParams,
       subdivisionState.prebuiltSubdivision,
       subdivisionState.specialAreaItems
     );
@@ -439,6 +444,7 @@ export default function App() {
     subdivisionState.sampleCandidates,
     subdivisionState.selectedSampleIndex,
     subdivisionState.params,
+    subdivisionState.specialRoads,
     subdivisionState.prebuiltSubdivision,
     subdivisionState.specialAreaItems,
   ]);
@@ -1136,15 +1142,15 @@ export default function App() {
     if (!files || files.length === 0) return;
 
     try {
-      const sources: { fileName: string; rawJson: unknown }[] = [];
-      for (const f of files) {
-        const normalized = await readAndNormalizeGisFile(f);
-        if (normalized.ok === false) {
-          showToast('Khalad Faylka GeoJSON / KML', normalized.errorSomali);
-          return;
-        }
-        sources.push({ fileName: normalized.fileName, rawJson: normalized.rawJson });
+      const normalized = await readAndNormalizeGisFiles(files);
+      if (normalized.ok === false) {
+        showToast('Khalad Faylka GIS', normalized.errorSomali);
+        return;
       }
+      const sources = normalized.layers.map((item) => ({
+        fileName: item.fileName,
+        rawJson: item.rawJson,
+      }));
 
       const isCoLocatedQgisOverlay =
         Boolean(subdivisionState.prebuiltSubdivision) &&
@@ -1447,6 +1453,8 @@ export default function App() {
               hasExternalOverlayOpen={Boolean(
                 isDrawerOpen || isBackupRestoreOpen || isSavedCasesOpen || isNewProjectModalOpen
               )}
+              canUndo={canUndo}
+              onUndo={handleUndo}
               onNotify={showToast}
             />
           )}

@@ -16,6 +16,8 @@ import {
   FairLandAllocationResult,
   GeneratedBlock,
   GeneratedPlot,
+  GeneratedRoadFeature,
+  GeometryIntegrityReport,
   HeirTierPlotBreakdown,
   HeirZonePlotBreakdown,
   HtmlHalfPlotRecord,
@@ -33,6 +35,8 @@ import {
   SampleBlockCandidate,
   SharedPlotCoOwner,
   SiteQualityRating,
+  SpecialRoadDefinition,
+  SpecialRoadDirection,
   SubdivisionAuditEntry,
   SubdivisionComputationResult,
   SubdivisionParams,
@@ -943,7 +947,13 @@ export function hydrateLandSubdivisionState(raw: any): LandSubdivisionState {
         ? rawParams.linkRoads
         : DEFAULT_SUBDIVISION_PARAMS.linkRoads,
     swap: typeof rawParams.swap === 'boolean' ? rawParams.swap : false,
-    specialRoads: Array.isArray(rawParams.specialRoads) ? rawParams.specialRoads : (fallback.params.specialRoads || []),
+    specialRoads: normalizeSpecialRoadDefinitions(
+      Array.isArray(rawParams.specialRoads)
+        ? rawParams.specialRoads
+        : Array.isArray(raw.specialRoads)
+        ? raw.specialRoads
+        : fallback.params.specialRoads || []
+    ),
   };
 
   return {
@@ -2011,104 +2021,9 @@ export function computeLandSubdivision(
     vs = [Math.min(vs[0], pv), Math.max(vs[1], pv)];
   });
 
-  const getRoadUForCol = (colIdx: number): number => {
-    const absIdx = Math.abs(colIdx);
-    const special = (p.specialRoads || []).find((sr) => sr.axis === 'column' && sr.index === absIdx);
-    return special ? special.widthM : p.rU;
-  };
+  // Normalize Special Roads definitions (supports both modern pair-based direction & legacy axis/index)
+  const normalizedSpecialRoads = normalizeSpecialRoadDefinitions(p.specialRoads || []);
 
-  const getRoadVForRow = (rowIdx: number): number => {
-    const absIdx = Math.abs(rowIdx);
-    const special = (p.specialRoads || []).find((sr) => sr.axis === 'row' && sr.index === absIdx);
-    return special ? special.widthM : p.rV;
-  };
-
-  const getColCenter = (ci: number): number => {
-    if (ci === 0) return 0;
-    if (ci > 0) {
-      let accum = 0;
-      for (let c = 0; c < ci; c++) {
-        accum += p.L + getRoadUForCol(c);
-      }
-      return accum;
-    } else {
-      let accum = 0;
-      for (let c = 0; c > ci; c--) {
-        accum += p.L + getRoadUForCol(c - 1);
-      }
-      return -accum;
-    }
-  };
-
-  const getRowCenter = (rj: number): number => {
-    if (rj === 0) return 0;
-    if (rj > 0) {
-      let accum = 0;
-      for (let r = 0; r < rj; r++) {
-        accum += p.W + getRoadVForRow(r);
-      }
-      return accum;
-    } else {
-      let accum = 0;
-      for (let r = 0; r > rj; r--) {
-        accum += p.W + getRoadVForRow(r - 1);
-      }
-      return -accum;
-    }
-  };
-
-  const ci0 = Math.floor(us[0] / SU) - 1;
-  const ci1 = Math.ceil(us[1] / SU) + 1;
-  const rj0 = Math.floor(vs[0] / SV) - 1;
-  const rj1 = Math.ceil(vs[1] / SV) + 1;
-
-  const nC = Math.floor(p.L / p.pw + 1e-9);
-  const nR = Math.floor(p.W / p.pd + 1e-9);
-
-  if (nC < 1 || nR < 1) {
-    warnings.push('Plot-ku wuu ka weyn yahay block-ka. Fadlan yaree cabbirka plot-ka ama weyneey block-ka.');
-    return {
-      zone,
-      south,
-      epsg,
-      projDef,
-      bring,
-      barea,
-      bperim,
-      bb,
-      params: p,
-      u: [ux, uy],
-      v: [vx, vy],
-      c0,
-      angle,
-      nR,
-      nC,
-      pad: 2,
-      blocks: [],
-      plots: [],
-      htmlHalves: [],
-      htmlHalvesCounted: [],
-      specialAreas: [],
-      nOutPlots: 0,
-      sample: { ring: sring, long: fr.long, short: fr.short, isAutoDerived },
-      sampleRect: makeRect(0, 0, p.L, p.W),
-      sampleNote: isAutoDerived ? null : { dL: fr.long - p.L, dW: fr.short - p.W },
-      warnings,
-      inv,
-      fwd,
-    };
-  }
-
-  if (Math.abs(p.L - nC * p.pw) > 0.05 || Math.abs(p.W - nR * p.pd) > 0.05) {
-    warnings.push(
-      `Cabbirka block-ka kuma qaybsamo plots-ka si sax ah: ${(p.L - nC * p.pw).toFixed(1)} m (dherer) iyo ${(
-        p.W -
-        nR * p.pd
-      ).toFixed(1)} m (ballac) ayaa harsan.`
-    );
-  }
-
-  // Exact HTML `shrink` + `classify(rc, rg)` (lines 334-348 of Naqshadeeyaha_Blocks_Plots_v2.html)
   const EPS = 1e-4;
   const shrinkRect = (rc: Point2D[], eps: number): Point2D[] => {
     let cx = 0;
@@ -2169,6 +2084,188 @@ export function computeLandSubdivision(
   const plotNominalArea = +(p.pw * p.pd).toFixed(2);
   const blockNominalArea = +(p.L * p.W).toFixed(2);
 
+  const nC = Math.floor(p.L / p.pw + 1e-9);
+  const nR = Math.floor(p.W / p.pd + 1e-9);
+
+  if (nC < 1 || nR < 1) {
+    warnings.push('Plot-ku wuu ka weyn yahay block-ka. Fadlan yaree cabbirka plot-ka ama weyneey block-ka.');
+    return {
+      zone,
+      south,
+      epsg,
+      projDef,
+      bring,
+      barea,
+      bperim,
+      bb,
+      params: p,
+      u: [ux, uy],
+      v: [vx, vy],
+      c0,
+      angle,
+      nR,
+      nC,
+      pad: 2,
+      blocks: [],
+      plots: [],
+      roads: [],
+      htmlHalves: [],
+      htmlHalvesCounted: [],
+      specialAreas: [],
+      nOutPlots: 0,
+      sample: { ring: sring, long: fr.long, short: fr.short, isAutoDerived },
+      sampleRect: makeRect(0, 0, p.L, p.W),
+      sampleNote: isAutoDerived ? null : { dL: fr.long - p.L, dW: fr.short - p.W },
+      warnings,
+      inv,
+      fwd,
+    };
+  }
+
+  if (Math.abs(p.L - nC * p.pw) > 0.05 || Math.abs(p.W - nR * p.pd) > 0.05) {
+    warnings.push(
+      `Cabbirka block-ka kuma qaybsamo plots-ka si sax ah: ${(p.L - nC * p.pw).toFixed(1)} m (dherer) iyo ${(
+        p.W -
+        nR * p.pd
+      ).toFixed(1)} m (ballac) ayaa harsan.`
+    );
+  }
+
+  const minPThreshold = Math.max(1, Math.round(p.minP || 1));
+
+  // Pass 1: Discover baseline Column/Row indices (ci, rj) under uniform spacing to bind 1-based C# / R# road corridors deterministically
+  const baseCi0 = Math.floor(us[0] / SU) - 1;
+  const baseCi1 = Math.ceil(us[1] / SU) + 1;
+  const baseRj0 = Math.floor(vs[0] / SV) - 1;
+  const baseRj1 = Math.ceil(vs[1] / SV) + 1;
+
+  const baseRawPresence: { ci: number; rj: number; nf: number; nh: number }[] = [];
+  for (let ci = baseCi0; ci <= baseCi1; ci++) {
+    for (let rj = baseRj0; rj <= baseRj1; rj++) {
+      const cu = ci * SU;
+      const cv = rj * SV;
+      const blk = makeRect(cu, cv, p.L, p.W);
+      const bx = blk.map((q) => q[0]);
+      const by = blk.map((q) => q[1]);
+      if (
+        Math.max(...bx) < bb[0] ||
+        Math.min(...bx) > bb[2] ||
+        Math.max(...by) < bb[1] ||
+        Math.min(...by) > bb[3]
+      ) {
+        continue;
+      }
+      let nf = 0;
+      let nh = 0;
+      for (let rr = 0; rr < nR; rr++) {
+        for (let cc = 0; cc < nC; cc++) {
+          const pcu = cu - p.L / 2 + p.pw * (cc + 0.5);
+          const pcv = cv + p.W / 2 - p.pd * (rr + 0.5);
+          const pr = makeRect(pcu, pcv, p.pw, p.pd);
+          const st = classifyRectUtm(pr, bring);
+          if (st === 'full') nf++;
+          else if (st === 'partial') {
+            const side = cc === 0 || cc === nC - 1;
+            const hl = side ? p.pw : p.pw / 2;
+            const hw = side ? p.pd / 2 : p.pd;
+            for (let k = 0; k < 2; k++) {
+              const sg = k === 0 ? 1 : -1;
+              const hr = side
+                ? makeRect(pcu, pcv + (sg * hw) / 2, hl, hw)
+                : makeRect(pcu - (sg * hl) / 2, pcv, hl, hw);
+              if (classifyRectUtm(hr, bring) === 'full') nh++;
+            }
+          }
+        }
+      }
+      if (nf > 0 || nh > 0) {
+        baseRawPresence.push({ ci, rj, nf, nh });
+      }
+    }
+  }
+
+  let baseCoordBlocks = baseRawPresence.filter((b) => b.nf >= minPThreshold);
+  if (baseCoordBlocks.length === 0) baseCoordBlocks = baseRawPresence;
+  const baseCis = Array.from(new Set(baseCoordBlocks.map((b) => b.ci))).sort((a, b) => a - b);
+  const baseRjs = Array.from(new Set(baseCoordBlocks.map((b) => b.rj))).sort((a, b) => b - a); // Descending (R1 = top/North)
+
+  // Map 1-based Column pairs (firstC, secondC) -> gap between ciLeft and ciLeft + 1
+  const specialGapColByLeftCi = new Map<number, SpecialRoadDefinition>();
+  const specialGapRowByBottomRj = new Map<number, SpecialRoadDefinition>();
+
+  normalizedSpecialRoads.forEach((sr) => {
+    const first = Math.min(sr.firstIndex || sr.index, sr.secondIndex || sr.index + 1);
+    const dir = sr.direction || (sr.axis === 'row' ? 'between_rows' : 'between_columns');
+    if (dir === 'between_columns') {
+      if (first >= 1 && first < baseCis.length) {
+        specialGapColByLeftCi.set(baseCis[first - 1], sr);
+      } else if (baseCis.length === 0) {
+        specialGapColByLeftCi.set(first - 1, sr);
+      }
+    } else {
+      if (first >= 1 && first < baseRjs.length) {
+        // North-to-South: baseRjs[first - 1] is Row `first` (top), baseRjs[first] is Row `first + 1` (bottom)
+        specialGapRowByBottomRj.set(baseRjs[first], sr);
+      } else if (baseRjs.length === 0) {
+        specialGapRowByBottomRj.set(-first, sr);
+      }
+    }
+  });
+
+  const getRoadUAfterCi = (leftCi: number): number => {
+    const special = specialGapColByLeftCi.get(leftCi);
+    return special ? special.widthM : p.rU;
+  };
+
+  const getRoadVAboveRj = (bottomRj: number): number => {
+    const special = specialGapRowByBottomRj.get(bottomRj);
+    return special ? special.widthM : p.rV;
+  };
+
+  // Reference-Block Anchored Cumulative Displacement:
+  // Sample Block (ci = 0, rj = 0) stays strictly fixed at (0, 0).
+  // Every block between Sample Block and a custom road remains fixed relative to Sample Block;
+  // every block and downstream road beyond that custom road shifts outward cumulatively by exact width delta.
+  const getColCenter = (ci: number): number => {
+    if (ci === 0) return 0;
+    if (ci > 0) {
+      let accum = 0;
+      for (let c = 0; c < ci; c++) {
+        accum += p.L + getRoadUAfterCi(c);
+      }
+      return accum;
+    }
+    let accum = 0;
+    for (let c = 0; c > ci; c--) {
+      accum += p.L + getRoadUAfterCi(c - 1);
+    }
+    return -accum;
+  };
+
+  const getRowCenter = (rj: number): number => {
+    if (rj === 0) return 0;
+    if (rj > 0) {
+      let accum = 0;
+      for (let r = 0; r < rj; r++) {
+        accum += p.W + getRoadVAboveRj(r);
+      }
+      return accum;
+    }
+    let accum = 0;
+    for (let r = 0; r > rj; r--) {
+      accum += p.W + getRoadVAboveRj(r - 1);
+    }
+    return -accum;
+  };
+
+  // Determine Pass 2 scan bounds generously even when roads shrink or expand
+  const minRoadStepU = Math.max(1, Math.min(p.rU, ...Array.from(specialGapColByLeftCi.values()).map((s) => s.widthM), 2));
+  const minRoadStepV = Math.max(1, Math.min(p.rV, ...Array.from(specialGapRowByBottomRj.values()).map((s) => s.widthM), 2));
+  const ci0 = Math.min(baseCi0, Math.floor(us[0] / (p.L + minRoadStepU)) - 2);
+  const ci1 = Math.max(baseCi1, Math.ceil(us[1] / (p.L + minRoadStepU)) + 2);
+  const rj0 = Math.min(baseRj0, Math.floor(vs[0] / (p.W + minRoadStepV)) - 2);
+  const rj1 = Math.max(baseRj1, Math.ceil(vs[1] / (p.W + minRoadStepV)) + 2);
+
   let pad = String(nR * nC).length > 1 ? 2 : 1;
   if (nR * nC >= 100) pad = 3;
 
@@ -2212,9 +2309,6 @@ export function computeLandSubdivision(
             nOutInBlock++;
             reason = 'Plot-ku gebi ahaanba xuduudka ka baxay';
           } else {
-            // Exact HTML rule (lines 362-369):
-            // plots 1,5,6,10 (first/last column) -> two 18x12 halves (cut across depth)
-            // plots 2,3,4,7,8,9 -> two 9x24 halves (cut across length)
             const side = cc === 0 || cc === nC - 1;
             const hl = side ? p.pw : p.pw / 2;
             const hw = side ? p.pd / 2 : p.pd;
@@ -2308,9 +2402,6 @@ export function computeLandSubdivision(
     }
   }
 
-  // Exact HTML canonical R#-C# block numbering (lines 376-386):
-  // blocks with `nf >= minP` anchor R1..Rn and C1..Cm; edge blocks with only counted half-plots map cleanly relative to them
-  const minPThreshold = Math.max(1, Math.round(p.minP || 1));
   let baseBlocks = rawBlocks.filter((b) => b.nf >= minPThreshold);
   if (baseBlocks.length === 0) {
     baseBlocks = rawBlocks.filter((b) => b.nf > 0 || (b.nh || 0) > 0);
@@ -2346,13 +2437,13 @@ export function computeLandSubdivision(
     });
   });
 
-  // Keep only blocks that contain at least 1 full plot or 1 counted half-plot (exact HTML lines 389-390)
   const keptRawBlocks = rawBlocks.filter((b) => b.nf > 0 || (b.nh || 0) > 0);
 
+  // Canonical Column-Row Block ID format: C1-R1, C2-R1, C1-R2, ...
   const numberedBlocks: GeneratedBlock[] = keptRawBlocks.map((b) => {
     const R = mapIdx(b.rj, rjs, true);
     const C = mapIdx(b.ci, cis, false);
-    const id = `R${R}-C${C}`;
+    const id = `C${C}-R${R}`;
     const numberedPlots = b.plots.map((q) => {
       const pid = `${id}-P${String(q.no).padStart(pad, '0')}`;
       const numberedHalves = (q.htmlHalves || []).map((x) => ({
@@ -2381,7 +2472,84 @@ export function computeLandSubdivision(
 
   numberedBlocks.sort((x, y) => x.R - y.R || x.C - y.C);
 
-  // Collect HTML halves (`res.halves` & `res.halvesCounted`) from plots that have `full || nHalfCounted > 0` (exact HTML lines 389-393)
+  // Build actual GIS Road Polygon geometries between adjacent active Columns and Rows
+  const roads: GeneratedRoadFeature[] = [];
+  const activeCis = Array.from(new Set(keptRawBlocks.map((b) => b.ci))).sort((a, b) => a - b);
+  const activeRjs = Array.from(new Set(keptRawBlocks.map((b) => b.rj))).sort((a, b) => b - a);
+  if (activeCis.length > 0 && activeRjs.length > 0) {
+    const minCu = getColCenter(activeCis[0]) - p.L / 2;
+    const maxCu = getColCenter(activeCis[activeCis.length - 1]) + p.L / 2;
+    const maxRv = getRowCenter(activeRjs[0]) + p.W / 2;
+    const minRv = getRowCenter(activeRjs[activeRjs.length - 1]) - p.W / 2;
+
+    for (let k = 0; k < activeCis.length - 1; k++) {
+      const leftCi = activeCis[k];
+      const rightCi = activeCis[k + 1];
+      if (rightCi !== leftCi + 1) continue;
+      const uStart = getColCenter(leftCi) + p.L / 2;
+      const uEnd = getColCenter(rightCi) - p.L / 2;
+      const widthM = +(uEnd - uStart).toFixed(2);
+      if (widthM <= 0.05) continue;
+
+      const special = specialGapColByLeftCi.get(leftCi);
+      const firstC = mapIdx(leftCi, cis, false);
+      const secondC = mapIdx(rightCi, cis, false);
+      const ringUtm: Point2D[] = [
+        P(uStart, minRv),
+        P(uEnd, minRv),
+        P(uEnd, maxRv),
+        P(uStart, maxRv),
+      ];
+      roads.push({
+        id: special ? special.id : `ROAD-C${firstC}-C${secondC}`,
+        name: special ? special.name : `Waddada C${firstC}–C${secondC}`,
+        specialRoadId: special?.id,
+        direction: 'between_columns',
+        firstIndex: firstC,
+        secondIndex: secondC,
+        widthM,
+        isSpecial: Boolean(special),
+        ringUtm,
+        ringLonLat: ringUtm.map(inv),
+        areaSqM: +Math.abs(shoelaceArea(ringUtm)).toFixed(2),
+      });
+    }
+
+    for (let m = 0; m < activeRjs.length - 1; m++) {
+      const topRj = activeRjs[m];
+      const bottomRj = activeRjs[m + 1];
+      if (topRj !== bottomRj + 1) continue;
+      const vBottom = getRowCenter(bottomRj) + p.W / 2;
+      const vTop = getRowCenter(topRj) - p.W / 2;
+      const widthM = +(vTop - vBottom).toFixed(2);
+      if (widthM <= 0.05) continue;
+
+      const special = specialGapRowByBottomRj.get(bottomRj);
+      const firstR = mapIdx(topRj, rjs, true);
+      const secondR = mapIdx(bottomRj, rjs, true);
+      const ringUtm: Point2D[] = [
+        P(minCu, vBottom),
+        P(maxCu, vBottom),
+        P(maxCu, vTop),
+        P(minCu, vTop),
+      ];
+      roads.push({
+        id: special ? special.id : `ROAD-R${firstR}-R${secondR}`,
+        name: special ? special.name : `Waddada R${firstR}–R${secondR}`,
+        specialRoadId: special?.id,
+        direction: 'between_rows',
+        firstIndex: firstR,
+        secondIndex: secondR,
+        widthM,
+        isSpecial: Boolean(special),
+        ringUtm,
+        ringLonLat: ringUtm.map(inv),
+        areaSqM: +Math.abs(shoelaceArea(ringUtm)).toFixed(2),
+      });
+    }
+  }
+
+  // Collect HTML halves (`res.halves` & `res.halvesCounted`) from plots that have `full || nHalfCounted > 0`
   const htmlHalves: HtmlHalfPlotRecord[] = [];
   const htmlHalvesCounted: HtmlHalfPlotRecord[] = [];
   numberedBlocks.forEach((b) => {
@@ -2414,7 +2582,7 @@ export function computeLandSubdivision(
           .flatMap((b) => b.plots.filter((q) => q.full))
       : evalRes.fullPlots;
 
-  // Special areas (`S.areas` in HTML lines 394-399): count FULL plots and counted half-plots lying fully inside each area (first matching area wins)
+  // Special areas (`S.areas`): count FULL plots and counted half-plots lying fully inside each area
   const specialAreas: ComputedSpecialAreaSummary[] = (specialAreaItems || [])
     .filter((a) => a.coords && a.coords.length >= 3)
     .map((a) => {
@@ -2466,7 +2634,16 @@ export function computeLandSubdivision(
     });
   }
 
-  const finalWarnings = [...evalRes.summary.boundaryValidationWarnings];
+  const integrityReport = validateSubdivisionGeometryIntegrity({
+    blocks: evalRes.blocks,
+    roads,
+    params: p,
+    u: [ux, uy],
+    v: [vx, vy],
+    isPrebuiltGeometry: false,
+  });
+
+  const finalWarnings = [...evalRes.summary.boundaryValidationWarnings, ...integrityReport.warnings];
   const sampleNote = isAutoDerived ? null : { dL: fr.long - p.L, dW: fr.short - p.W };
   if (sampleNote && (Math.abs(sampleNote.dL) > 0.5 || Math.abs(sampleNote.dW) > 0.5)) {
     finalWarnings.push(
@@ -2504,6 +2681,8 @@ export function computeLandSubdivision(
     pad,
     blocks: evalRes.blocks,
     plots: fullPlots,
+    roads,
+    integrityReport,
     allEvaluatedPlots: evalRes.allEvaluatedPlots,
     validHalfPlots: evalRes.validHalfPlots,
     htmlHalves,
@@ -2531,6 +2710,174 @@ export function computeLandSubdivision(
     warnings: finalWarnings,
     inv,
     fwd,
+  };
+}
+
+/**
+ * Normalizes custom road definitions (supports both explicit `between_columns`/`between_rows` pairs and legacy `axis`/`index`).
+ */
+export function normalizeSpecialRoadDefinitions(
+  roads: SpecialRoadDefinition[] | undefined | null
+): SpecialRoadDefinition[] {
+  if (!Array.isArray(roads)) return [];
+  return roads
+    .filter((r) => r && Number.isFinite(Number(r.widthM)) && Number(r.widthM) > 0)
+    .map((r, idx) => {
+      const direction: SpecialRoadDirection =
+        r.direction || (r.axis === 'row' ? 'between_rows' : 'between_columns');
+      const axis: 'column' | 'row' = direction === 'between_rows' ? 'row' : 'column';
+      const firstRaw = Math.max(1, Math.round(Number(r.firstIndex ?? r.index ?? 1)));
+      const secondRaw = Math.max(
+        firstRaw + 1,
+        Math.round(Number(r.secondIndex ?? firstRaw + 1))
+      );
+      const firstIndex = Math.min(firstRaw, secondRaw);
+      const secondIndex = firstIndex + 1;
+      return {
+        ...r,
+        id: r.id || `SR-${idx + 1}`,
+        direction,
+        firstIndex,
+        secondIndex,
+        axis,
+        index: firstIndex,
+        name: (r.name || '').trim() || `Waddada ${axis === 'column' ? `C${firstIndex}–C${secondIndex}` : `R${firstIndex}–R${secondIndex}`}`,
+        widthM: +Number(r.widthM).toFixed(2),
+      };
+    });
+}
+
+/**
+ * Parses either `C1-R2` or legacy `R2-C1` Block ID formats cleanly into 1-based Column & Row numbers.
+ */
+export function parseBlockColumnRowFromId(id: string): { C?: number; R?: number } {
+  const clean = (id || '').trim();
+  const crMatch = /C0*(\d+)\D+R0*(\d+)/i.exec(clean);
+  if (crMatch) {
+    return { C: Number(crMatch[1]), R: Number(crMatch[2]) };
+  }
+  const rcMatch = /R0*(\d+)\D+C0*(\d+)/i.exec(clean);
+  if (rcMatch) {
+    return { R: Number(rcMatch[1]), C: Number(rcMatch[2]) };
+  }
+  return {};
+}
+
+/**
+ * Validates generated geometry for overlapping blocks, road-block overlaps, duplicate IDs, and dimension drift.
+ */
+export function validateSubdivisionGeometryIntegrity(args: {
+  blocks: GeneratedBlock[];
+  roads: GeneratedRoadFeature[];
+  params: SubdivisionParams;
+  u: Point2D;
+  v: Point2D;
+  isPrebuiltGeometry?: boolean;
+}): GeometryIntegrityReport {
+  const { blocks, roads, params, u, v, isPrebuiltGeometry } = args;
+  const overlappingBlockPairs: [string, string][] = [];
+  const overlappingRoadBlockPairs: [string, string][] = [];
+  const duplicateBlockIds: string[] = [];
+  const duplicatePlotIds: string[] = [];
+  const duplicateRoadIds: string[] = [];
+  const dimensionMismatchBlockIds: string[] = [];
+  const warnings: string[] = [];
+
+  const seenBlockIds = new Set<string>();
+  const seenPlotIds = new Set<string>();
+  const seenRoadIds = new Set<string>();
+
+  const projectBoxUV = (ring: Point2D[]) => {
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    ring.forEach((pt) => {
+      const [pu, pv] = projectOntoBasisUV(pt[0], pt[1], u, v);
+      if (pu < minU) minU = pu;
+      if (pu > maxU) maxU = pu;
+      if (pv < minV) minV = pv;
+      if (pv > maxV) maxV = pv;
+    });
+    return { minU, maxU, minV, maxV };
+  };
+
+  const boxesOverlapInterior = (
+    a: { minU: number; maxU: number; minV: number; maxV: number },
+    b: { minU: number; maxU: number; minV: number; maxV: number },
+    tol = 0.05
+  ) =>
+    Math.min(a.maxU, b.maxU) - Math.max(a.minU, b.minU) > tol &&
+    Math.min(a.maxV, b.maxV) - Math.max(a.minV, b.minV) > tol;
+
+  const blockBoxes = blocks.map((b) => {
+    if (seenBlockIds.has(b.id)) duplicateBlockIds.push(b.id);
+    seenBlockIds.add(b.id);
+    b.plots.forEach((p) => {
+      if (seenPlotIds.has(p.id)) duplicatePlotIds.push(p.id);
+      seenPlotIds.add(p.id);
+    });
+    const box = projectBoxUV(b.rect);
+    if (!isPrebuiltGeometry) {
+      const spanU = box.maxU - box.minU;
+      const spanV = box.maxV - box.minV;
+      if (Math.abs(spanU - params.L) > 0.15 || Math.abs(spanV - params.W) > 0.15) {
+        dimensionMismatchBlockIds.push(b.id);
+      }
+    }
+    return { id: b.id, box };
+  });
+
+  for (let i = 0; i < blockBoxes.length; i++) {
+    for (let j = i + 1; j < blockBoxes.length; j++) {
+      if (boxesOverlapInterior(blockBoxes[i].box, blockBoxes[j].box)) {
+        overlappingBlockPairs.push([blockBoxes[i].id, blockBoxes[j].id]);
+      }
+    }
+  }
+
+  roads.forEach((rd) => {
+    if (seenRoadIds.has(rd.id)) duplicateRoadIds.push(rd.id);
+    seenRoadIds.add(rd.id);
+    const rdBox = projectBoxUV(rd.ringUtm);
+    blockBoxes.forEach((bb) => {
+      if (boxesOverlapInterior(rdBox, bb.box)) {
+        overlappingRoadBlockPairs.push([rd.id, bb.id]);
+      }
+    });
+  });
+
+  if (overlappingBlockPairs.length > 0) {
+    warnings.push(
+      `Digniin Geometry: ${overlappingBlockPairs.length} block ayaa is-dulsaaran.`
+    );
+  }
+  if (overlappingRoadBlockPairs.length > 0) {
+    warnings.push(
+      `Digniin Geometry: ${overlappingRoadBlockPairs.length} waddo ayaa galay block.`
+    );
+  }
+  if (duplicateBlockIds.length > 0 || duplicatePlotIds.length > 0) {
+    warnings.push('Digniin: Waxaa jira Block IDs ama Plot IDs soo noqnoqday.');
+  }
+
+  const isValid =
+    overlappingBlockPairs.length === 0 &&
+    overlappingRoadBlockPairs.length === 0 &&
+    duplicateBlockIds.length === 0 &&
+    duplicatePlotIds.length === 0 &&
+    duplicateRoadIds.length === 0 &&
+    dimensionMismatchBlockIds.length === 0;
+
+  return {
+    isValid,
+    overlappingBlockPairs,
+    overlappingRoadBlockPairs,
+    duplicateBlockIds,
+    duplicatePlotIds,
+    duplicateRoadIds,
+    dimensionMismatchBlockIds,
+    warnings,
   };
 }
 
@@ -3144,14 +3491,14 @@ export function buildPrebuiltSubdivisionFromCsvRecords(
   const blockList = Array.from(blocksMap.values()).filter((b) => b.plots.length > 0);
   if (blockList.length === 0) return null;
 
-  // Determine grid R, C for each block (parse R1-C2 if present, otherwise neat grid)
+  // Determine grid R, C for each block (supports C1-R2 or legacy R2-C1, otherwise neat grid)
   const colsPerGridRow = Math.max(1, Math.ceil(Math.sqrt(blockList.length)));
   blockList.forEach((blk, idx) => {
     if (!blk.R || !blk.C) {
-      const rcMatch = blk.id.match(/R(\d+)\D+C(\d+)/i);
-      if (rcMatch) {
-        blk.R = Number(rcMatch[1]);
-        blk.C = Number(rcMatch[2]);
+      const parsedCr = parseBlockColumnRowFromId(blk.id);
+      if (parsedCr.R && parsedCr.C) {
+        blk.R = parsedCr.R;
+        blk.C = parsedCr.C;
       } else {
         blk.R = Math.floor(idx / colsPerGridRow) + 1;
         blk.C = (idx % colsPerGridRow) + 1;
@@ -5943,6 +6290,24 @@ export function buildExportLayers(
         },
       },
     ];
+  }
+
+  if (r.roads && r.roads.length > 0) {
+    layers.Internal_Roads = r.roads.map((rd) => ({
+      ring: rd.ringUtm,
+      props: {
+        Road_ID: rd.id,
+        Name: rd.name,
+        Direction: rd.direction === 'between_columns' ? 'Between_Columns' : 'Between_Rows',
+        Between:
+          rd.direction === 'between_columns'
+            ? `C${rd.firstIndex}-C${rd.secondIndex}`
+            : `R${rd.firstIndex}-R${rd.secondIndex}`,
+        Width_m: rd.widthM,
+        Is_Spec: rd.isSpecial ? 'YES' : 'NO',
+        Area_m2: rd.areaSqM,
+      },
+    }));
   }
 
   return layers;

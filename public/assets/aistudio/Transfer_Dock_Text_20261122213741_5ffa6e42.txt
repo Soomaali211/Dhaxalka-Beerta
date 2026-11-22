@@ -1,0 +1,710 @@
+MASTER IMPLEMENTATION PROMPT — BEERTA & DHAXALKA GIS
+
+App Restructuring, New Import Workflow, Block Grid Design & Custom Road System
+
+1. YOUR MAIN OBJECTIVE
+
+You must modify the existing Beerta & Dhaxalka GIS application directly.
+
+This is an existing GIS application with working map functionality, geometry processing, Blocks, Plots, Roads, IDs, layers, imports, and other GIS capabilities.
+
+Your responsibility is to inspect the entire existing project, understand its architecture and current functionality, and implement the requirements below without unnecessarily rewriting or breaking existing systems.
+
+STRICT RULES:
+
+- Do not create a new application from scratch.
+- Do not replace the existing GIS engine with a mock implementation.
+- Do not remove existing working GIS functionality unless explicitly required below.
+- Do not create unrelated features.
+- Do not use fake data or simulated functionality to claim completion.
+- Preserve existing data structures, IDs, geometry, attributes, and working algorithms wherever possible.
+- Reuse existing components and engines when they already perform the required operations.
+- Implement actual working functionality, not just visual UI.
+- Do not stop after inspecting the project or producing a plan. Complete the implementation and test it.
+
+---
+
+2. NEW MAIN APPLICATION NAVIGATION
+
+Restructure the application into ONLY THREE primary sections:
+
+1. Khariidad
+2. Print Layout
+3. Kayd
+
+Khariidad
+
+This remains the primary GIS workspace.
+
+Preserve the existing map and its working functionality, including:
+
+- Boundary
+- Blocks
+- Plots
+- Roads
+- Wadis and other existing GIS layers
+- IDs and labels
+- Geometry operations
+- Map interactions
+- Existing GIS data management
+- Existing map tools that remain relevant
+
+Remove obsolete navigation
+
+Remove the user-facing Dhaxal Xisaabinta and CAD Studio modules and their navigation entries.
+
+However, do not indiscriminately delete shared libraries, geometry algorithms, data models, or reusable code that the remaining GIS workspace needs.
+
+Print Layout
+
+Implement a mobile-first GIS Print Layout Designer inspired by QGIS Print Layout.
+
+Requirements:
+
+- Start with a completely blank page.
+- Never automatically insert a map, satellite image, legend, scale bar, north arrow, statistics, or other items.
+- Allow users to manually add and draw map frames.
+- Support multiple independent map frames.
+- Each map frame must have its own extent, scale, rotation, layers, labels, and optional background.
+- Support Satellite, Street, Terrain, other available basemaps, and No Background Map.
+- Allow independent editing of map frames.
+- Support text, titles, images, logos, shapes, tables, legends, north arrows, scale bars, statistics, and other map elements.
+- Provide movable, resizable, editable layout elements.
+- Support A4, A3, A2, A1, portrait, landscape, and custom page sizes.
+- Support measurement units, grids, and alignment guides.
+- Provide mobile-friendly floating toolbars and collapsible tool panels.
+- Export actual page content as PDF, PNG, JPG, and SVG where supported.
+- Exported files must match the actual page layout, not a screenshot of the editor interface.
+
+Kayd
+
+Create a saved maps library.
+
+Users must be able to:
+
+- Save maps.
+- View map thumbnails.
+- Search and filter saved maps.
+- Sort maps.
+- Open and edit maps.
+- Open Print Layout.
+- Duplicate maps.
+- Rename maps.
+- Delete maps.
+
+Map projects and Print Layout documents must be stored separately. A single map can have multiple layouts. Deleting a layout must never delete its associated map project.
+
+---
+
+3. COMPLETE REDESIGN OF THE IMPORT BUTTON
+
+This requirement is mandatory.
+
+The existing Import Button must be changed to a new two-stage workflow.
+
+The new Import Button must display ONLY TWO primary options:
+
+1. Samee Nashqad
+2. Soo Geli Nashqad
+
+Do not retain the old Import Button workflow as a separate parallel interface. Integrate useful existing import functionality into the new workflow.
+
+A. SAMEE NASHQAD — CREATE DESIGN
+
+When the user selects Samee Nashqad, display two options:
+
+1. Xuduudka Beerta
+2. Block Tusaale
+
+Option 1: Xuduudka Beerta
+
+When selected, display:
+
+- Manual Drawing
+- GPS Survey
+
+Option 2: Block Tusaale
+
+When selected, display:
+
+- Manual Drawing
+- GPS Survey
+
+Reuse the existing Measurement Engine
+
+The existing Measurement Engine already supports:
+
+- Field Polygon
+- Distance Polyline
+- Marker Point
+- Manual point placement
+- GPS tracking
+- Live measurements
+- Undo last point
+- Cancel drawing
+- GPS accuracy information
+- Saving measurement information
+
+Reuse the existing polygon drawing and GPS functionality to create Boundary and Sample Block geometries.
+
+Do not unnecessarily rewrite the existing measurement engine.
+
+However, distinguish between an ordinary saved measurement and an official GIS object.
+
+When the user creates:
+
+Boundary:
+
+- Save the resulting polygon as the official Boundary geometry.
+- Add or update the Boundary GIS layer.
+- Make it available to the rest of the GIS application.
+
+Sample Block:
+
+- Save the resulting polygon as the official Sample Block geometry.
+- Add or update the Sample Block GIS layer.
+- Make it available to the block design and geometry systems.
+
+These must be actual GIS geometries, not just measurement records stored in localStorage.
+
+Preserve existing measurement functionality where applicable.
+
+The user must be able to cancel, undo, finish, and save the drawing correctly.
+
+---
+
+B. SOO GELI NASHQAD — IMPORT DESIGN
+
+When selected, display exactly THREE options:
+
+1. Soo Geli Xuduudka
+2. Soo Geli Block Tusaale
+3. Soo Geli Khariirad Dhamaystiran
+
+Option 1: Soo Geli Xuduudka
+
+Allow the user to import Boundary geometry only.
+
+Supported formats:
+
+- GeoJSON
+- JSON GeoJSON
+- KML
+- KMZ
+- Shapefile
+
+The imported geometry must be assigned to the official Boundary layer.
+
+Option 2: Soo Geli Block Tusaale
+
+Allow the user to import Sample Block geometry only.
+
+Supported formats:
+
+- GeoJSON
+- JSON GeoJSON
+- KML
+- KMZ
+- Shapefile
+
+The imported geometry must be assigned to the official Sample Block layer.
+
+Option 3: Soo Geli Khariirad Dhamaystiran
+
+This option must support importing a complete GIS map containing:
+
+- Boundary
+- Blocks
+- Plots
+
+MULTI-FILE IMPORT IS REQUIRED.
+
+The user must be able to select multiple separate files together in one file selection operation.
+
+For example:
+
+- Boundary.geojson
+- Blocks.geojson
+- Plots.geojson
+
+The application must process the selected files together and automatically identify their content.
+
+Do not require the user to import each file individually.
+
+The system must:
+
+- Recognize Boundary.
+- Recognize Blocks.
+- Recognize Plots.
+- Separate them into their correct GIS layers.
+- Preserve the original IDs and attributes.
+- Preserve geometry and feature relationships.
+- Avoid merging unrelated layers into one layer.
+- Detect duplicate or conflicting data and handle it safely.
+- Show a clear import result and any errors.
+
+Where the existing import engine can recognize other layers, preserve that functionality. This includes Roads, Wadis, Doox, special areas, and other supported GIS layers.
+
+Supported import formats
+
+All three import options must support:
+
+- GeoJSON
+- KML
+- KMZ
+- Shapefile
+
+REAL SHAPEFILE SUPPORT
+
+Shapefile support must be implemented genuinely.
+
+Support standard Shapefile datasets containing relevant components such as:
+
+- .shp
+- .shx
+- .dbf
+- .prj
+
+A ZIP archive containing these components should be supported.
+
+Do not simply add .shp to the file picker while leaving the parser unable to read it.
+
+Implement actual parsing, geometry extraction, attributes, and projection handling.
+
+Coordinate Reference Systems
+
+Inspect the input CRS.
+
+Where required:
+
+- Convert supported projected coordinates, including UTM, into WGS84 longitude/latitude.
+- Preserve accurate geographic positions.
+- Do not assume every imported dataset is already EPSG:4326.
+- Handle missing or unsupported CRS information transparently.
+- Preserve original attribute data.
+
+Import safety
+
+Before replacing existing official GIS data, provide appropriate confirmation.
+
+Avoid:
+
+- Accidental data loss.
+- Duplicate features.
+- Incorrect layer assignment.
+- Geometry corruption.
+- Silent import failures.
+
+Keep the existing useful file recognition and normalization functions, but integrate them into the new workflow.
+
+---
+
+4. BLOCK GRID DESIGN — COLUMN, ROW AND BLOCK IDs
+
+The block design system must use the Sample Block as its reference block.
+
+The Sample Block defines the reference dimensions and positioning used to organize the other blocks.
+
+Each block must have:
+
+- Column Number
+- Row Number
+- Block ID
+
+Block ID format
+
+Use the following format:
+
+C1-R1
+C2-R1
+C3-R1
+C1-R2
+C2-R2
+C3-R2
+
+Examples:
+
+Column| Row| Block ID
+1| 1| C1-R1
+2| 1| C2-R1
+3| 1| C3-R1
+1| 2| C1-R2
+2| 2| C2-R2
+
+The Column and Row values must be real data fields, not merely text displayed on the map.
+
+The ID must be generated consistently from the assigned Column and Row.
+
+Preserve existing block identifiers and data where possible. Do not overwrite unrelated IDs or create duplicate identifiers.
+
+---
+
+5. CUSTOM ROAD DESIGN SYSTEM
+
+Implement a real GIS road configuration system.
+
+The user must be able to create multiple independent special roads within the same block design.
+
+Each road must have its own:
+
+- Road ID
+- Road direction
+- First adjacent Column or Row
+- Second adjacent Column or Row
+- Road width in meters
+- Actual GIS geometry
+
+A. ROAD BETWEEN COLUMNS
+
+The user selects:
+
+- Road Direction: Between Columns
+- First Column
+- Second Column
+- Road Width (meters)
+
+Example:
+
+Road between Column 1 and Column 2.
+
+The user can specify a road width of 15m, 20m, 24m, or any valid custom width.
+
+The system must create the road geometry in the correct position between the selected columns.
+
+B. ROAD BETWEEN ROWS
+
+The user selects:
+
+- Road Direction: Between Rows
+- First Row
+- Second Row
+- Road Width (meters)
+
+Example:
+
+Road between Row 1 and Row 2.
+
+The system must create the road geometry in the correct position between the selected rows.
+
+C. MULTIPLE ROADS
+
+Support multiple roads in one design.
+
+For example:
+
+- Road between Column 1 and Column 2.
+- Road between Column 3 and Column 4.
+- Road between Row 1 and Row 2.
+- Road between Row 3 and Row 4.
+
+Each road must have independent settings.
+
+Users must be able to add, edit, resize, and delete individual roads.
+
+Changing one road must not incorrectly modify unrelated roads or blocks.
+
+---
+
+6. CRITICAL GEOMETRY RULE — REFERENCE BLOCK AND ROAD WIDTH CHANGES
+
+This is one of the most important requirements.
+
+The Sample Block is the reference block for the entire design.
+
+The system must calculate block positioning using:
+
+- Sample Block dimensions.
+- Column assignments.
+- Row assignments.
+- Existing spacing.
+- Road locations.
+- Road widths.
+
+A. When Sample Block dimensions change
+
+If the Sample Block width or height changes:
+
+- Recalculate the dimensions and positioning of all dependent blocks.
+- Reorganize all dependent blocks according to the new reference dimensions.
+- Preserve the configured road locations and road widths.
+- Preserve the established spacing rules.
+- Preserve Column and Row assignments.
+- Preserve Block IDs when their assignments have not changed.
+- Update the actual GIS geometries.
+
+Do not simply stretch the visual map.
+
+The geometry calculations must be accurate.
+
+B. When road width increases
+
+Follow this exact rule:
+
+The Sample Block is the reference point. The blocks between the Sample Block and the road must maintain their existing relative positions and spacing. Blocks beyond the road must be shifted by the amount of the road-width increase.
+
+Example:
+
+Original road width = 15 meters.
+
+New road width = 20 meters.
+
+Difference = +5 meters.
+
+Expected behavior:
+
+1. The Sample Block remains fixed.
+2. Blocks before the road remain in their existing relative positions.
+3. The road expands by 5 meters.
+4. Blocks beyond the road shift by 5 meters away from the reference side.
+5. The dimensions of those blocks remain unchanged.
+6. Their IDs remain unchanged.
+7. Other unaffected roads and blocks remain correct.
+
+C. When road width decreases
+
+Apply the same calculation in reverse.
+
+Example:
+
+Original road width = 20 meters.
+
+New road width = 15 meters.
+
+The blocks beyond that road move 5 meters back toward the reference side.
+
+D. Multiple-road dependency
+
+When multiple roads exist, calculate their effects cumulatively and in the correct spatial order.
+
+If an upstream road changes, update dependent blocks and downstream road geometry consistently.
+
+Do not apply the same displacement twice.
+
+Do not create overlapping blocks, gaps that violate configured spacing, or incorrect road intersections.
+
+E. Actual GIS geometry
+
+Roads must be represented by actual GIS geometry.
+
+Blocks must be updated using real geometry operations.
+
+Do not implement this as:
+
+- A decorative line.
+- A visual-only offset.
+- A CSS transformation.
+- A temporary map rendering trick.
+
+Update the underlying geometry and preserve the original feature attributes.
+
+F. Geometry integrity
+
+After each operation:
+
+- Validate geometries.
+- Check for overlapping blocks.
+- Check road placement.
+- Check block dimensions.
+- Check Column and Row assignments.
+- Check duplicate IDs.
+- Check that unaffected features remain unchanged.
+
+Provide undo or a safe rollback mechanism for geometry operations where supported by the existing application.
+
+---
+
+7. DATA MANAGEMENT AND PERSISTENCE
+
+All newly created or imported data must integrate with the existing GIS data architecture.
+
+Requirements:
+
+- Persist Boundary and Sample Block.
+- Persist Blocks and Plots.
+- Persist road configurations.
+- Persist Column and Row assignments.
+- Persist road widths and locations.
+- Preserve map project data.
+- Preserve Print Layout documents independently.
+- Restore the correct state when reopening the application.
+
+Do not rely only on temporary component state or browser memory for important project data.
+
+Avoid duplicate data structures where existing models can be extended safely.
+
+---
+
+8. MOBILE-FIRST UI REQUIREMENTS
+
+The application is primarily used on mobile devices.
+
+The interface must:
+
+- Be responsive.
+- Support touch interactions.
+- Use appropriately sized touch targets.
+- Avoid unnecessary full-screen dialogs.
+- Provide clear navigation.
+- Provide clear confirmation and error messages.
+- Keep the map usable during operations where possible.
+
+For the Import Button:
+
+- Make the two primary options visually clear.
+- Use a simple step-by-step workflow.
+- Make the three import options easy to understand.
+- Display loading and import progress.
+- Display successful results and errors.
+
+For the road editor:
+
+- Provide a clear direction selector.
+- Dynamically show Column selectors for Column roads.
+- Dynamically show Row selectors for Row roads.
+- Provide a numeric road-width input in meters.
+- Display the selected road and its affected blocks.
+- Make changes visible on the actual GIS map.
+
+---
+
+9. IMPLEMENTATION WORKFLOW
+
+Follow this implementation sequence.
+
+Phase 1 — Inspect existing project
+
+Before changing code:
+
+- Inspect the full project structure.
+- Identify the current GIS engine.
+- Identify all import functions and supported parsers.
+- Inspect the current Measurement Engine.
+- Inspect Boundary and Sample Block models.
+- Inspect Blocks, Plots, Roads, IDs, and geometry algorithms.
+- Inspect data persistence.
+- Identify shared components used by the existing navigation.
+
+Do not guess about the implementation. Base all changes on the actual source code.
+
+Phase 2 — Application restructuring
+
+Implement the three main sections:
+
+- Khariidad
+- Print Layout
+- Kayd
+
+Remove obsolete user-facing navigation while preserving reusable GIS functionality.
+
+Phase 3 — New Import workflow
+
+Implement:
+
+- Samee Nashqad.
+- Soo Geli Nashqad.
+- Boundary creation.
+- Sample Block creation.
+- Manual Drawing.
+- GPS Survey.
+- Individual Boundary import.
+- Individual Sample Block import.
+- Complete map multi-file import.
+- Genuine Shapefile support.
+
+Phase 4 — Block and road engine
+
+Implement:
+
+- Column and Row fields.
+- C1-R1 ID generation.
+- Sample Block reference calculations.
+- Custom road configuration.
+- Multiple independent roads.
+- Road-width changes.
+- Dependent block displacement.
+- Actual GIS geometry updates.
+
+Phase 5 — Print Layout and Kayd
+
+Implement the mobile-first Print Layout Designer and the separate saved map library, following the requirements in Section 2.
+
+Phase 6 — Testing
+
+Test all major workflows, including:
+
+Import tests
+
+- Import a Boundary GeoJSON.
+- Import a Sample Block KML.
+- Import a KMZ.
+- Import a ZIP Shapefile.
+- Select multiple Boundary, Blocks, and Plots files together.
+- Verify automatic layer separation.
+- Verify IDs and attributes.
+
+Creation tests
+
+- Create Boundary manually.
+- Create Boundary using GPS.
+- Create Sample Block manually.
+- Create Sample Block using GPS.
+- Verify actual GIS layer integration.
+
+Block tests
+
+- Generate Column and Row assignments.
+- Verify C1-R1 style IDs.
+- Change Sample Block dimensions.
+- Verify dependent block geometry updates.
+
+Road tests
+
+- Create a road between two Columns.
+- Create a road between two Rows.
+- Create multiple roads.
+- Increase a road from 15m to 20m.
+- Verify that blocks beyond the road move by 5m.
+- Verify that the reference side remains fixed.
+- Reduce the road width and verify the reverse movement.
+- Verify that other roads and unaffected blocks remain correct.
+
+Application tests
+
+- Verify navigation.
+- Verify saved maps.
+- Verify Print Layout saving and reopening.
+- Verify that deleting a layout does not delete its map.
+- Verify mobile responsiveness.
+- Verify existing GIS functionality has not been broken.
+
+---
+
+10. FINAL DELIVERY REQUIREMENTS
+
+Do not report a feature as complete unless it actually works.
+
+At the end:
+
+1. Provide a concise list of implemented changes.
+2. Identify any features that remain incomplete.
+3. Report actual test results.
+4. Report any errors and how they were resolved.
+5. Verify that existing GIS data and functionality remain intact.
+6. Ensure the application builds and runs successfully.
+
+FINAL PRIORITY:
+
+The most important requirements are:
+
+1. Preserve the existing GIS engine and data.
+2. Implement the completely new two-option Import Button workflow.
+3. Reuse the existing Measurement Engine for Boundary and Sample Block creation.
+4. Implement genuine GeoJSON, KML, KMZ, and Shapefile import.
+5. Implement multi-file complete map import with automatic layer separation.
+6. Implement Column/Row Block IDs.
+7. Implement real custom road geometry and multiple roads.
+8. Implement accurate reference-block and road-width displacement calculations.
+9. Complete the three-section application restructuring.
+10. Implement functional Print Layout and Kayd.
+
+Work directly in the existing application. Do not deliver a plan instead of implementation. Do not stop at a visual prototype. Complete, test, and verify the actual functionality.

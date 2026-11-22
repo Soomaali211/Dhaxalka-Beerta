@@ -65,7 +65,7 @@ function normalizeNameWords(s: string): string {
 }
 
 /**
- * Resolves any PDF / OCR Plot string (e.g. `R01-C01-P03`, `R1-C1-P3`, `B2-P4`, `B2 P4`, `P07`, `Plot #7`)
+ * Resolves any PDF / OCR Plot string (e.g. `C1-R1-P01`, `R01-C01-P03`, `R1-C1-P3`, `B2-P4`, `B2 P4`, `P07`, `Plot #7`)
  * to the exact `GeneratedPlot.id` inside CAD Studio, optionally scoped by `blockContextHint`.
  */
 export function matchPlotTokenToCadPlotId(
@@ -85,7 +85,7 @@ export function matchPlotTokenToCadPlotId(
     }
   }
 
-  // 2. Normalized zero-padded pattern match: R01-C02-P03 vs R1-C2-P3 or B01-P05 vs B1-P5 or B1 P5
+  // 2. Normalized zero-padded pattern match: C01-R02-P03 vs C1-R2-P3 or R01-C02-P03 vs R1-C2-P3 or B01-P05 vs B1-P5
   const stripZeros = (v: string) =>
     normalizeAlphaNumKey(v).replace(/([A-Z])0+(\d+)/g, '$1$2');
   const normTarget = stripZeros(clean);

@@ -78,10 +78,18 @@ import {
 } from '../utils/pdfCartographyEngine';
 import { CartographicPdfDocMode } from './FarmCartographicPdfModal';
 import { NashqadFabAndModals, NashqadSummaryCard } from './NashqadFabAndModals';
-import { MapMeasurementManager, SavedMeasurement } from './MapMeasurementManager';
+import {
+  MapMeasurementManager,
+  OfficialCreateRequest,
+  SavedMeasurement,
+} from './MapMeasurementManager';
+import { SpecialRoadsManagerModal } from './SpecialRoadsManagerModal';
+import { SahankaAiModal } from './SahankaAiModal';
 import {
   SampleBlockAxisAlignOptions,
   alignAllBlocksToSampleBlock,
+  inspectSampleBlockMetricsFromGeoJson,
+  runSameeNashqadWorkflow,
 } from '../utils/nashqadWorkflowEngine';
 import { SampleBlockAxisControlCard } from './SampleBlockAxisControlCard';
 import { computeUnifiedFarmMetrics } from '../utils/unifiedMetrics';
@@ -153,6 +161,8 @@ interface InteractiveGisMapDashboardProps {
     visibleIds: Set<string>
   ) => void;
   hasExternalOverlayOpen?: boolean;
+  canUndo?: boolean;
+  onUndo?: () => void;
   onNotify: (title: string, message: string) => void;
 }
 
@@ -339,13 +349,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   savedCases,
   onSelectTargetScope,
   onSelectSavedCase,
-  onUploadGeoJsonFile,
-  onUploadGeoJsonFiles,
   onUpdateSubdivisionState,
   onOpenCartographicPdfModal,
   onOpenPrintLayout,
   onVisiblePlotsChange,
   hasExternalOverlayOpen = false,
+  canUndo = false,
+  onUndo,
   onNotify,
 }) => {
   const isOnline = useOnlineStatus();
@@ -445,9 +455,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     [subdivisionState, subdivisionResult, currentHasMap]
   );
 
-  // Individual Right-Side Controls Below Zoom Buttons: Xulo | Lakabyo | Heerar | Furaha (one active bottom-sheet / popover at a time)
+  // Individual Right-Side Controls Below Zoom Buttons + Unified Modals
   const [openRightPanel, setOpenRightPanel] = useState<RightRailPanelId>(null);
   const [isNashqadReportOpen, setIsNashqadReportOpen] = useState<boolean>(false);
+  const [importMenuNonce, setImportMenuNonce] = useState<number>(0);
+  const [officialCreateRequest, setOfficialCreateRequest] =
+    useState<OfficialCreateRequest | null>(null);
+  const [isSpecialRoadsOpen, setIsSpecialRoadsOpen] = useState<boolean>(false);
+  const [isSahankaAiOpen, setIsSahankaAiOpen] = useState<boolean>(false);
 
   // Land Quality Tier Determination state: 1. Automatic Generator vs 2. Manual
   const [tierMode, setTierMode] = useState<TierDeterminationMode>('automatic');
@@ -1967,7 +1982,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             Number.isFinite(bLon) &&
             canPlaceBadgeAt(bLat, bLon, 38)
           ) {
-            const m = /^(R\d+)[-_](C\d+)$/i.exec(b.id.trim());
+            const m = /^((?:C|R)\d+)[-_]((?:R|C)\d+)$/i.exec(b.id.trim());
             const badgeEl = isHeerarka
               ? m
                 ? makeSafeBlockBadgeEl([m[1].toUpperCase(), m[2].toUpperCase()], 'heerarka')
@@ -2012,9 +2027,37 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       }
     }
 
-    // 3. DOOXYADA & INTERNAL SUBDIVISION ROADS LAYER
+    // 3. DOOXYADA & INTERNAL SUBDIVISION ROADS LAYER (Real GIS Road Polygons + Custom Special Roads)
     if (layersVisible.roads) {
-      if (!subdivisionResult.isPrebuiltGeometry && cartoStyle === 'inheritance') {
+      if (subdivisionResult.roads && subdivisionResult.roads.length > 0) {
+        subdivisionResult.roads.forEach((rd) => {
+          if (!rd.ringUtm || rd.ringUtm.length < 3) return;
+          const ring = toLatLngRing(rd.ringUtm, subdivisionResult.inv);
+          if (ring.length < 3) return;
+          const poly = L.polygon(ring, {
+            color: rd.isSpecial ? '#D97706' : '#94A3B8',
+            weight: rd.isSpecial ? 2.2 : 1,
+            opacity: rd.isSpecial ? 0.95 : 0.65,
+            fillColor: rd.isSpecial ? '#F59E0B' : '#CBD5E1',
+            fillOpacity: rd.isSpecial ? 0.36 : 0.2,
+            interactive: rd.isSpecial,
+          });
+          if (rd.isSpecial) {
+            const gapLabel =
+              rd.direction === 'between_columns'
+                ? `Kolonnada C${rd.firstIndex}–C${rd.secondIndex}`
+                : `Safafka R${rd.firstIndex}–R${rd.secondIndex}`;
+            poly.bindTooltip(
+              makeSafeMultiLineTooltipEl([
+                `${rd.name} (Waddo Gaar ah)`,
+                `${gapLabel} · Ballac: ${rd.widthM} m · ${Math.round(rd.areaSqM).toLocaleString()} m²`,
+              ]),
+              { className: 'gis-plot-tooltip', sticky: true }
+            );
+          }
+          poly.addTo(overlayGroup);
+        });
+      } else if (!subdivisionResult.isPrebuiltGeometry && cartoStyle === 'inheritance') {
         const { u, v, params } = subdivisionResult;
         const rV = params.rV || 0;
         const rU = params.rU || 0;
@@ -3134,7 +3177,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   };
 
   const handleApplyNashqadFromFab = useCallback(
-    (nextState: LandSubdivisionState, _summary: NashqadWorkflowSummary) => {
+    (nextState: LandSubdivisionState, _summary?: NashqadWorkflowSummary) => {
       if (onUpdateSubdivisionState) {
         onUpdateSubdivisionState(nextState);
       }
@@ -3197,6 +3240,203 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           ? `Dhammaan blocks-ka (${res.summary.blocksCount}) waxaa la waafajiyay (${axisLabel}): Dherer ${align.appliedLengthM}m (${align.appliedLengthBearingDeg}°) × Ballac ${align.appliedWidthM}m (${align.appliedWidthBearingDeg}°).`
           : `Dhammaan blocks-ka (${res.summary.blocksCount}) waxaa lagu waafajiyay Block Tusaale.`
       );
+    },
+    [subdivisionState, handleApplyNashqadFromFab, onUpdateSubdivisionState, onNotify]
+  );
+
+  const handleStartOfficialCreate = useCallback(
+    (target: 'boundary' | 'sample_block', mode: 'manual' | 'gps') => {
+      setOpenRightPanel(null);
+      setIsPlotSheetOpen(false);
+      setIsNashqadReportOpen(false);
+      setIsSpecialRoadsOpen(false);
+      setIsSahankaAiOpen(false);
+      setOfficialCreateRequest({
+        target,
+        mode,
+        nonce: Date.now() + Math.floor(Math.random() * 1000),
+      });
+    },
+    []
+  );
+
+  const handleCompleteOfficialCreate = useCallback(
+    (payload: {
+      target: 'boundary' | 'sample_block';
+      mode: 'manual' | 'gps';
+      latLngs: [number, number][];
+      areaSqM: number;
+      perimeterM: number;
+    }) => {
+      setOfficialCreateRequest(null);
+      if (payload.latLngs.length < 3 || !onUpdateSubdivisionState) return;
+
+      const rawLonLat: Point2D[] = payload.latLngs.map(([lat, lng]) => [lng, lat]);
+      const closedLonLat: Point2D[] =
+        Math.hypot(
+          rawLonLat[0][0] - rawLonLat[rawLonLat.length - 1][0],
+          rawLonLat[0][1] - rawLonLat[rawLonLat.length - 1][1]
+        ) < 1e-8
+          ? rawLonLat
+          : [...rawLonLat, rawLonLat[0]];
+
+      const toFeatureCollectionJson = (name: string, ring: Point2D[]) =>
+        JSON.stringify({
+          type: 'FeatureCollection',
+          features: [
+            {
+              type: 'Feature',
+              properties: { name },
+              geometry: {
+                type: 'Polygon',
+                coordinates: [ring],
+              },
+            },
+          ],
+        });
+
+      const modeLabel = payload.mode === 'gps' ? 'GPS Survey' : 'Manual Drawing';
+
+      if (payload.target === 'boundary') {
+        const boundaryText = toFeatureCollectionJson('Xuduudka_Beerta', closedLonLat);
+        const existingSample =
+          subdivisionState.selectedSampleIndex >= 0
+            ? subdivisionState.sampleCandidates[subdivisionState.selectedSampleIndex]
+            : null;
+
+        if (existingSample && existingSample.ring.length >= 3) {
+          const sampleRingClosed =
+            Math.hypot(
+              existingSample.ring[0][0] - existingSample.ring[existingSample.ring.length - 1][0],
+              existingSample.ring[0][1] - existingSample.ring[existingSample.ring.length - 1][1]
+            ) < 1e-8
+              ? existingSample.ring
+              : [...existingSample.ring, existingSample.ring[0]];
+          const sampleText = toFeatureCollectionJson(
+            existingSample.label || 'Block_Tusaale',
+            sampleRingClosed
+          );
+          const res = runSameeNashqadWorkflow({
+            boundaryFileName: `Xuduudka_Beerta_${payload.mode}.geojson`,
+            boundaryFileText: boundaryText,
+            sampleBlockMode: 'file',
+            sampleBlockFileName: existingSample.label || 'Block_Tusaale.geojson',
+            sampleBlockFileText: sampleText,
+            matchExactSampleBlock: true,
+            previousState: subdivisionState,
+          });
+          if (res.ok) {
+            handleApplyNashqadFromFab(res.nextState, res.summary);
+            onNotify(
+              'Xuduudka & Nashqadda Waa La Sameeyey',
+              `Xuduudka rasmiga ah (${modeLabel}, ${Math.round(payload.areaSqM).toLocaleString()} m²) waa la keydiyey, ${res.summary.blocksCount} Blocks & ${res.summary.fullPlotsCount} Plots ayaana laga soo saaray.`
+            );
+          } else {
+            onNotify('Xuduudka Beerta Waa La Keydiyey', res.errorSomali);
+          }
+        } else {
+          onUpdateSubdivisionState((prev) => ({
+            ...prev,
+            boundaryItems: [
+              { name: 'Xuduudka Beerta', type: 'Polygon', coords: closedLonLat },
+            ],
+            selectedBoundaryIndex: 0,
+            boundaryFileName: `Xuduudka Beerta (${modeLabel})`,
+            prebuiltSubdivision: null,
+            approvalStatus: 'draft_proposal',
+            auditHistory: [
+              createAuditEntry(
+                'metadata_update',
+                `Xuduudka Beerta rasmiga ah waxaa lagu sameeyey ${modeLabel} (${Math.round(payload.areaSqM)} m²).`
+              ),
+              ...(prev.auditHistory || []).slice(0, 49),
+            ],
+          }));
+          setLayersVisible((prev) => ({ ...prev, boundary: true }));
+          onNotify(
+            'Xuduudka Beerta Waa La Keydiyey',
+            `Xuduudka rasmiga ah (${modeLabel} · ${Math.round(payload.areaSqM).toLocaleString()} m²) waa la sameeyey. Hadda samee ama soo geli Block Tusaale si nashqadda loo dhiso.`
+          );
+        }
+      } else {
+        const sampleText = toFeatureCollectionJson('Block_Tusaale', closedLonLat);
+        const metrics = inspectSampleBlockMetricsFromGeoJson(
+          sampleText,
+          'Block_Tusaale.geojson'
+        );
+        const existingBoundary =
+          subdivisionState.boundaryItems[subdivisionState.selectedBoundaryIndex] || null;
+
+        if (existingBoundary && existingBoundary.coords.length >= 3) {
+          const bRingClosed =
+            Math.hypot(
+              existingBoundary.coords[0][0] -
+                existingBoundary.coords[existingBoundary.coords.length - 1][0],
+              existingBoundary.coords[0][1] -
+                existingBoundary.coords[existingBoundary.coords.length - 1][1]
+            ) < 1e-8
+              ? existingBoundary.coords
+              : [...existingBoundary.coords, existingBoundary.coords[0]];
+          const boundaryText = toFeatureCollectionJson(
+            existingBoundary.name || 'Xuduudka_Beerta',
+            bRingClosed
+          );
+          const res = runSameeNashqadWorkflow({
+            boundaryFileName: existingBoundary.name || 'Xuduudka_Beerta.geojson',
+            boundaryFileText: boundaryText,
+            sampleBlockMode: 'file',
+            sampleBlockFileName: `Block_Tusaale_${payload.mode}.geojson`,
+            sampleBlockFileText: sampleText,
+            matchExactSampleBlock: true,
+            previousState: subdivisionState,
+          });
+          if (res.ok) {
+            handleApplyNashqadFromFab(res.nextState, res.summary);
+            onNotify(
+              'Block Tusaale & Nashqadda Waa La Sameeyey',
+              `Block Tusaale (${modeLabel}, ${metrics ? `${metrics.lengthM}×${metrics.widthM}m` : `${Math.round(payload.areaSqM)} m²`}) waa la keydiyey; ${res.summary.blocksCount} Blocks & ${res.summary.fullPlotsCount} Plots ayaa la dhisay.`
+            );
+          } else {
+            onNotify('Khalad Dhismaha Block Tusaale', res.errorSomali);
+          }
+        } else {
+          onUpdateSubdivisionState((prev) => ({
+            ...prev,
+            sampleCandidates: [
+              { label: `Block Tusaale (${modeLabel})`, ring: closedLonLat },
+            ],
+            selectedSampleIndex: 0,
+            sampleCustom: true,
+            prebuiltSubdivision: null,
+            params: {
+              ...prev.params,
+              L: metrics?.lengthM || prev.params.L,
+              W: metrics?.widthM || prev.params.W,
+            },
+            approvalStatus: 'draft_proposal',
+            auditHistory: [
+              createAuditEntry(
+                'metadata_update',
+                `Block Tusaale rasmiga ah waxaa lagu sameeyey ${modeLabel} (${metrics ? `${metrics.lengthM}×${metrics.widthM}m` : `${Math.round(payload.areaSqM)} m²`}).`
+              ),
+              ...(prev.auditHistory || []).slice(0, 49),
+            ],
+          }));
+          setLayersVisible((prev) => ({ ...prev, blocks: true }));
+          onNotify(
+            'Block Tusaale Waa La Keydiyey',
+            `Block Tusaale (${modeLabel}${metrics ? ` · ${metrics.lengthM}m × ${metrics.widthM}m` : ''}) waa la keydiyey. Hadda samee ama soo geli Xuduudka Beerta.`
+          );
+        }
+      }
+
+      const map = leafletMapRef.current;
+      if (map && payload.latLngs.length >= 3) {
+        const b = L.latLngBounds(payload.latLngs);
+        if (b.isValid()) {
+          map.flyToBounds(b, { padding: [48, 48], maxZoom: 18, duration: 0.45 });
+        }
+      }
     },
     [subdivisionState, handleApplyNashqadFromFab, onUpdateSubdivisionState, onNotify]
   );
@@ -3625,34 +3865,18 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             : 'border-y sm:border border-[#223250] bg-[#060d18]'
         }`}
       >
-        {/* TOP CONTROLS: PROMINENT IMPORT FILE BUTTON + STATUS PILLS */}
+        {/* TOP CONTROLS: UNIFIED IMPORT BUTTON + PRINT LAYOUT + VIEW SWITCHER */}
         <div className="pointer-events-auto absolute top-2.5 left-2.5 z-25 flex max-w-[calc(100%-4.5rem)] flex-wrap items-center gap-2">
-          {/* Prominent Import Button */}
-          <label
-            title="Soo Geli Fayl (GeoJSON, KML, CAD)"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] font-black text-xs shadow-xl active:scale-95 transition-all cursor-pointer shrink-0"
+          {/* Single Unified Import Entry Point */}
+          <button
+            type="button"
+            onClick={() => setImportMenuNonce((n) => n + 1)}
+            title="Samee Nashqad ama Soo Geli Nashqad (GeoJSON, KML, KMZ, Shapefile)"
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] font-black text-xs shadow-xl active:scale-95 transition-all cursor-pointer shrink-0"
           >
             <Upload className="w-4 h-4 shrink-0 stroke-[2.5]" />
-            <span className="hidden xs:inline">Soo Geli Fayl</span>
-            <span className="xs:hidden">Fayl</span>
-            <input
-              type="file"
-              accept=".geojson,.json,.kml,.kmz,.dxf"
-              multiple
-              className="hidden"
-              onChange={(e) => {
-                const fileList = e.target.files;
-                if (!fileList || fileList.length === 0) return;
-                const files = Array.from(fileList);
-                if (onUploadGeoJsonFiles) {
-                  onUploadGeoJsonFiles(files);
-                } else if (onUploadGeoJsonFile && files[0]) {
-                  onUploadGeoJsonFile(files[0]);
-                }
-                e.target.value = '';
-              }}
-            />
-          </label>
+            <span>Import</span>
+          </button>
 
           {/* Quick Jump to Print Layout Designer */}
           {onOpenPrintLayout && (
@@ -3956,8 +4180,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                 }}
                 isPaperMode={isPaperMode}
                 compactBanner
-                onOpenManualDraw={() => onNotify('Sawir Gacanta (Manual Draw)', 'Riix badhanka cabbirka ee geeska hoose si aad gacanta ugu sawirto xuduudaha block-ka.')}
-                onOpenGpsTracking={() => onNotify('GPS Tracking', 'Riix badhanka cabbirka ee geeska hoose si aad u bilowdo GPS tracking bannaanka.')}
+                onOpenManualDraw={() => handleStartOfficialCreate('sample_block', 'manual')}
+                onOpenGpsTracking={() => handleStartOfficialCreate('sample_block', 'gps')}
               />
             </div>
           )}
@@ -4077,6 +4301,57 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             }`}
           >
             <Users className="w-4 h-4 shrink-0" />
+          </button>
+
+          {/* 3. WADDOOYIN GAAR AH (Custom / Special Roads Designer) */}
+          {currentHasMap && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpenRightPanel(null);
+                setIsSpecialRoadsOpen(true);
+              }}
+              aria-label="Waddooyin Gaar ah (Special Roads)"
+              title="Waddooyin Gaar ah (Special Roads)"
+              className={`relative w-9 h-9 sm:w-10 sm:h-10 rounded-xl border shadow-md flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+                isSpecialRoadsOpen
+                  ? 'bg-amber-500 border-amber-400 text-[#060d18]'
+                  : isPaperMode
+                  ? 'bg-white/95 border-slate-300 text-amber-700 hover:border-amber-600'
+                  : 'bg-[#0a1220]/92 hover:bg-[#111b2e] border-[#223250] text-amber-400 hover:border-amber-400'
+              }`}
+            >
+              <Route className="w-4 h-4 shrink-0" />
+              {(subdivisionState.specialRoads || subdivisionState.params?.specialRoads || []).length >
+                0 && (
+                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-[#060d18] text-[9.5px] font-black flex items-center justify-center shadow">
+                  {
+                    (subdivisionState.specialRoads || subdivisionState.params?.specialRoads || [])
+                      .length
+                  }
+                </span>
+              )}
+            </button>
+          )}
+
+          {/* 4. SAHANKA AI (Automated Survey Analysis) */}
+          <button
+            type="button"
+            onClick={() => {
+              setOpenRightPanel(null);
+              setIsSahankaAiOpen(true);
+            }}
+            aria-label="Sahanka AI (Automated Survey)"
+            title="Sahanka AI (Automated Survey)"
+            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border shadow-md flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
+              isSahankaAiOpen
+                ? 'bg-[#22c55e] border-[#22c55e] text-[#060d18]'
+                : isPaperMode
+                ? 'bg-white/95 border-slate-300 text-emerald-700 hover:border-emerald-600'
+                : 'bg-[#0a1220]/92 hover:bg-[#111b2e] border-[#223250] text-[#38bdf8] hover:border-[#38bdf8]'
+            }`}
+          >
+            <Compass className="w-4 h-4 shrink-0" />
           </button>
 
           {/* COMPACT VIEWPORT-SAFE FLOATING POPOVER WINDOW (Never clips or obscures map/app layout) */}
@@ -4438,8 +4713,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                         alignment={activeSampleAlignment}
                         onAlign={handleAlignToSampleBlock}
                         isPaperMode={isPaperMode}
-                        onOpenManualDraw={() => onNotify('Sawir Gacanta (Manual Draw)', 'Riix badhanka cabbirka ee geeska hoose si aad gacanta ugu sawirto xuduudaha block-ka.')}
-                        onOpenGpsTracking={() => onNotify('GPS Tracking', 'Riix badhanka cabbirka ee geeska hoose si aad u bilowdo GPS tracking bannaanka.')}
+                        onOpenManualDraw={() => handleStartOfficialCreate('sample_block', 'manual')}
+                        onOpenGpsTracking={() => handleStartOfficialCreate('sample_block', 'gps')}
                       />
                     </div>
                   )}
@@ -5628,15 +5903,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         </div>
       )}
 
-      {/* SOLE DATA ENTRY POINT: BOTTOM-CENTER "+" FLOATING ACTION BUTTON & MODALS (E2: auto-hides when any sheet/modal/drawer is open) */}
+      {/* SOLE DATA ENTRY POINT: UNIFIED IMPORT MENU ("Samee Nashqad" / "Soo Geli Nashqad") */}
       <NashqadFabAndModals
         subdivisionState={subdivisionState}
+        externalMenuNonce={importMenuNonce}
         onApplyNashqadState={handleApplyNashqadFromFab}
+        onStartOfficialCreate={handleStartOfficialCreate}
         onNotify={onNotify}
         hidden={Boolean(
           openRightPanel !== null ||
             isPlotSheetOpen ||
             isNashqadReportOpen ||
+            isSpecialRoadsOpen ||
+            isSahankaAiOpen ||
+            officialCreateRequest !== null ||
             hasExternalOverlayOpen
         )}
       />
@@ -5646,7 +5926,35 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         isPaperMode={isPaperMode}
         onNotify={onNotify}
         onSaveMeasurement={handleSaveMeasurement}
+        officialCreateRequest={officialCreateRequest}
+        onCompleteOfficialCreate={handleCompleteOfficialCreate}
+        onCancelOfficialCreate={() => setOfficialCreateRequest(null)}
       />
+
+      {isSpecialRoadsOpen && onUpdateSubdivisionState && (
+        <SpecialRoadsManagerModal
+          isOpen={isSpecialRoadsOpen}
+          onClose={() => setIsSpecialRoadsOpen(false)}
+          subdivisionState={subdivisionState}
+          subdivisionResult={subdivisionResult}
+          onUpdateSubdivisionState={onUpdateSubdivisionState}
+          canUndo={canUndo}
+          onUndo={onUndo}
+          onNotify={onNotify}
+        />
+      )}
+
+      {isSahankaAiOpen && (
+        <SahankaAiModal
+          subdivisionState={subdivisionState}
+          onClose={() => setIsSahankaAiOpen(false)}
+          onApplyNashqadState={(nextState, summary) => {
+            handleApplyNashqadFromFab(nextState, summary);
+            setIsSahankaAiOpen(false);
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 };

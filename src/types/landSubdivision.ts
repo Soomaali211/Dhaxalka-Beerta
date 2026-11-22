@@ -61,12 +61,47 @@ export interface SampleBlockAlignmentInfo {
   axesSwapped: boolean;
 }
 
+export type SpecialRoadDirection = 'between_columns' | 'between_rows';
+
 export interface SpecialRoadDefinition {
   id: string;
+  /** Explicit placement direction: between adjacent Columns or between adjacent Rows */
+  direction?: SpecialRoadDirection;
+  /** 1-based Column or Row number on the first side (e.g. 1 for C1 / R1) */
+  firstIndex?: number;
+  /** 1-based adjacent Column or Row number on the second side (e.g. 2 for C2 / R2) */
+  secondIndex?: number;
+  /** Kept synchronized for backwards compatibility ('column' | 'row') */
   axis: 'column' | 'row';
+  /** Kept synchronized for backwards compatibility (1-based corridor index = Math.min(firstIndex, secondIndex)) */
   index: number;
   name: string;
   widthM: number;
+}
+
+export interface GeneratedRoadFeature {
+  id: string;
+  name: string;
+  specialRoadId?: string;
+  direction: SpecialRoadDirection;
+  firstIndex: number;
+  secondIndex: number;
+  widthM: number;
+  isSpecial: boolean;
+  ringUtm: Point2D[];
+  ringLonLat: Point2D[];
+  areaSqM: number;
+}
+
+export interface GeometryIntegrityReport {
+  isValid: boolean;
+  overlappingBlockPairs: [string, string][];
+  overlappingRoadBlockPairs: [string, string][];
+  duplicateBlockIds: string[];
+  duplicatePlotIds: string[];
+  duplicateRoadIds: string[];
+  dimensionMismatchBlockIds: string[];
+  warnings: string[];
 }
 
 export interface SubdivisionParams {
@@ -349,6 +384,10 @@ export interface SubdivisionComputationResult {
   sampleRect: Point2D[] | null;
   sampleNote: { dL: number; dW: number } | null;
   sampleBlockAlignment?: SampleBlockAlignmentInfo | null;
+  /** Generated GIS polygon corridors for roads between adjacent Columns and Rows */
+  roads?: GeneratedRoadFeature[];
+  /** Integrity report checking block overlaps, road-block overlaps, duplicate IDs, and dimensions */
+  integrityReport?: GeometryIntegrityReport;
   warnings: string[];
   isPrebuiltGeometry?: boolean;
   inv: (utm: Point2D) => Point2D;
@@ -553,6 +592,10 @@ export interface NashqadWorkflowSummary {
   widthBearingDeg?: number;
   /** Sample block bearing, dherer & ballac comparison metadata */
   sampleBlockAlignment?: SampleBlockAlignmentInfo | null;
+  /** Number of duplicate/co-located features merged or skipped during multi-file import */
+  duplicateSkippedCount?: number;
+  /** Somali notice describing duplicates or existing data replaced during import */
+  conflictSummarySomali?: string;
 }
 
 export interface LandSubdivisionState {

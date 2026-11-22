@@ -62,30 +62,170 @@ function escapeXml(str: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function wrapTextLines(text: string, maxCharsPerLine: number): string[] {
+export interface SvgFontSpec {
+  fontSizeMm: number;
+  fontFamily?: string;
+  fontWeight?: string | number;
+  fontStyle?: string;
+}
+
+const METRIC_PX_PER_MM = 4;
+let cachedMeasureCtx: CanvasRenderingContext2D | null | undefined;
+
+function getMeasureCanvasContext(): CanvasRenderingContext2D | null {
+  if (cachedMeasureCtx !== undefined) return cachedMeasureCtx;
+  if (typeof document === 'undefined') {
+    cachedMeasureCtx = null;
+    return null;
+  }
+  try {
+    const canvas = document.createElement('canvas');
+    cachedMeasureCtx = canvas.getContext('2d');
+  } catch {
+    cachedMeasureCtx = null;
+  }
+  return cachedMeasureCtx;
+}
+
+function estimateCharWidthFactor(ch: string, isMonospace: boolean, isBold: boolean): number {
+  if (isMonospace) return 0.6;
+  let base = 0.54;
+  if (ch === ' ') base = 0.28;
+  else if ("iIljtfr1.,:;!'`|".includes(ch)) base = 0.31;
+  else if ('mwMW@%'.includes(ch)) base = 0.86;
+  else if (ch >= 'A' && ch <= 'Z') base = 0.66;
+  else if (ch >= '0' && ch <= '9') base = 0.56;
+  else if ('-_/+()[]{}'.includes(ch)) base = 0.38;
+  return isBold ? base * 1.06 : base;
+}
+
+/**
+ * Measures rendered text width in SVG millimetres using real Canvas.measureText metrics
+ * in browser/WebView runtimes and an accurate glyph-width factor model in headless Node/SSR.
+ */
+export function measureTextWidthMm(text: string, font: SvgFontSpec): number {
+  const str = String(text ?? '');
+  if (!str) return 0;
+  const sizeMm = Math.max(0.5, font.fontSizeMm);
+  const family = font.fontFamily || 'Plus Jakarta Sans';
+  const weight = font.fontWeight ?? '400';
+  const style = font.fontStyle || 'normal';
+
+  const ctx = getMeasureCanvasContext();
+  if (ctx) {
+    ctx.font = `${style} ${weight} ${(sizeMm * METRIC_PX_PER_MM).toFixed(2)}px ${family}, sans-serif`;
+    const measured = ctx.measureText(str).width / METRIC_PX_PER_MM;
+    if (Number.isFinite(measured) && measured > 0) return measured;
+  }
+
+  const isMonospace = /mono|courier/i.test(family);
+  const wNum = Number(weight);
+  const isBold =
+    weight === 'bold' || weight === 'extrabold' || (Number.isFinite(wNum) && wNum >= 600);
+  let totalUnits = 0;
+  for (let i = 0; i < str.length; i++) {
+    totalUnits += estimateCharWidthFactor(str[i], isMonospace, isBold);
+  }
+  return totalUnits * sizeMm;
+}
+
+/**
+ * Truncates text with an ellipsis so its Canvas.measureText width fits cleanly within maxWidthMm.
+ */
+export function truncateTextToWidthMm(
+  text: string,
+  maxWidthMm: number,
+  font: SvgFontSpec
+): string {
+  const clean = String(text ?? '').trim();
+  if (!clean) return '';
+  const limit = Math.max(3, maxWidthMm);
+  if (measureTextWidthMm(clean, font) <= limit) return clean;
+
+  const ellipsis = '…';
+  let lo = 0;
+  let hi = clean.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${clean.slice(0, mid)}${ellipsis}`;
+    if (measureTextWidthMm(candidate, font) <= limit) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo > 0 ? `${clean.slice(0, lo)}${ellipsis}` : ellipsis;
+}
+
+function splitOversizedToken(token: string, maxWidthMm: number, font: SvgFontSpec): string[] {
+  const chunks: string[] = [];
+  let remaining = token;
+  while (remaining.length > 0) {
+    if (measureTextWidthMm(remaining, font) <= maxWidthMm) {
+      chunks.push(remaining);
+      break;
+    }
+    let cut = 1;
+    while (
+      cut < remaining.length &&
+      measureTextWidthMm(remaining.slice(0, cut + 1), font) <= maxWidthMm
+    ) {
+      cut++;
+    }
+    chunks.push(remaining.slice(0, cut));
+    remaining = remaining.slice(cut);
+  }
+  return chunks;
+}
+
+/**
+ * Wraps multi-paragraph text into SVG lines based on measured Canvas.measureText widths.
+ */
+export function wrapTextLinesWithMetrics(
+  text: string,
+  maxWidthMm: number,
+  font: SvgFontSpec
+): string[] {
   const clean = String(text ?? '');
   if (!clean) return [''];
+  const limit = Math.max(4, maxWidthMm);
   const paragraphs = clean.split(/\r?\n/);
   const lines: string[] = [];
-  const limit = Math.max(4, Math.floor(maxCharsPerLine));
+
   for (const para of paragraphs) {
     const words = para.split(/\s+/).filter(Boolean);
     if (words.length === 0) {
       lines.push('');
       continue;
     }
-    let current = words[0];
-    for (let i = 1; i < words.length; i++) {
-      if ((current + ' ' + words[i]).length <= limit) {
-        current += ' ' + words[i];
-      } else {
+
+    let current = '';
+    for (const rawWord of words) {
+      const candidate = current ? `${current} ${rawWord}` : rawWord;
+      if (measureTextWidthMm(candidate, font) <= limit) {
+        current = candidate;
+        continue;
+      }
+
+      if (current) {
         lines.push(current);
-        current = words[i];
+        current = '';
+      }
+
+      if (measureTextWidthMm(rawWord, font) <= limit) {
+        current = rawWord;
+      } else {
+        const chunks = splitOversizedToken(rawWord, limit, font);
+        for (let i = 0; i < chunks.length - 1; i++) {
+          lines.push(chunks[i]);
+        }
+        current = chunks[chunks.length - 1] || '';
       }
     }
-    lines.push(current);
+    if (current) lines.push(current);
   }
-  return lines;
+
+  return lines.length > 0 ? lines : [''];
 }
 
 export function resolveProjectGisData(
@@ -146,8 +286,13 @@ export function resolveProjectGisData(
  * Web Mercator XYZ Tile Projection for Optional MapFrame Basemaps
  * ============================================================================ */
 
-interface ProjectedBasemapTile {
+export interface ProjectedBasemapTile {
   url: string;
+  proxyUrl: string;
+  provider: Exclude<MapFrameElement['basemap'], 'none' | 'offline_vector'>;
+  z: number;
+  x: number;
+  y: number;
   utmRing: [Point2D, Point2D, Point2D, Point2D]; // TL, TR, BR, BL in UTM
 }
 
@@ -193,6 +338,15 @@ function buildBasemapTileUrl(
   return null;
 }
 
+function buildBasemapTileProxyUrl(
+  basemap: Exclude<MapFrameElement['basemap'], 'none' | 'offline_vector'>,
+  z: number,
+  x: number,
+  y: number
+): string {
+  return `/api/map-tile?provider=${encodeURIComponent(basemap)}&z=${z}&x=${x}&y=${y}`;
+}
+
 export function computeBasemapTilesForMapFrame(
   frame: MapFrameElement,
   result: SubdivisionComputationResult | null,
@@ -207,6 +361,7 @@ export function computeBasemapTilesForMapFrame(
     return [];
   }
 
+  const provider = frame.basemap;
   const cornersUtm: Point2D[] = [
     [extent.minX, extent.minY],
     [extent.maxX, extent.minY],
@@ -242,7 +397,7 @@ export function computeBasemapTilesForMapFrame(
   const maxTileIdx = Math.pow(2, zoom) - 1;
   for (let tx = Math.max(0, x0); tx <= Math.min(maxTileIdx, x1); tx++) {
     for (let ty = Math.max(0, y0); ty <= Math.min(maxTileIdx, y1); ty++) {
-      const url = buildBasemapTileUrl(frame.basemap, zoom, tx, ty);
+      const url = buildBasemapTileUrl(provider, zoom, tx, ty);
       if (!url) continue;
       const west = tile2lon(tx, zoom);
       const east = tile2lon(tx + 1, zoom);
@@ -250,6 +405,11 @@ export function computeBasemapTilesForMapFrame(
       const south = tile2lat(ty + 1, zoom);
       tiles.push({
         url,
+        proxyUrl: buildBasemapTileProxyUrl(provider, zoom, tx, ty),
+        provider,
+        z: zoom,
+        x: tx,
+        y: ty,
         utmRing: [
           result.fwd([west, north]),
           result.fwd([east, north]),
@@ -262,17 +422,107 @@ export function computeBasemapTilesForMapFrame(
   return tiles;
 }
 
-async function fetchUrlAsDataUrl(url: string): Promise<string | null> {
+const TILE_IDB_NAME = 'beeraha_basemap_tiles_idb';
+const TILE_IDB_STORE = 'tiles';
+const TILE_IDB_VERSION = 1;
+const MEMORY_TILE_DATA_URL_CACHE = new Map<string, string>();
+const MAX_MEMORY_TILES = 160;
+
+function rememberMemoryTile(url: string, dataUrl: string): void {
+  if (MEMORY_TILE_DATA_URL_CACHE.size >= MAX_MEMORY_TILES) {
+    const oldest = MEMORY_TILE_DATA_URL_CACHE.keys().next().value;
+    if (oldest) MEMORY_TILE_DATA_URL_CACHE.delete(oldest);
+  }
+  MEMORY_TILE_DATA_URL_CACHE.set(url, dataUrl);
+}
+
+function openTileDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(TILE_IDB_NAME, TILE_IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(TILE_IDB_STORE)) {
+          db.createObjectStore(TILE_IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+export async function readOfflineTileDataUrl(tileUrl: string): Promise<string | null> {
+  const memHit = MEMORY_TILE_DATA_URL_CACHE.get(tileUrl);
+  if (memHit) return memHit;
+  const db = await openTileDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TILE_IDB_STORE, 'readonly');
+      const store = tx.objectStore(TILE_IDB_STORE);
+      const getReq = store.get(tileUrl);
+      getReq.onsuccess = () => {
+        const val = typeof getReq.result === 'string' ? getReq.result : null;
+        if (val) rememberMemoryTile(tileUrl, val);
+        db.close();
+        resolve(val);
+      };
+      getReq.onerror = () => {
+        db.close();
+        resolve(null);
+      };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+export async function writeOfflineTileDataUrl(tileUrl: string, dataUrl: string): Promise<void> {
+  rememberMemoryTile(tileUrl, dataUrl);
+  const db = await openTileDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(TILE_IDB_STORE, 'readwrite');
+      const store = tx.objectStore(TILE_IDB_STORE);
+      store.put(dataUrl, tileUrl);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      db.close();
+      resolve();
+    }
+  });
+}
+
+function isHttpWebRuntime(): boolean {
+  return typeof window !== 'undefined' && /^https?:$/i.test(window.location?.protocol || '');
+}
+
+async function fetchUrlAsDataUrl(url: string, corsMode: RequestMode): Promise<string | null> {
   if (typeof fetch !== 'function' || typeof FileReader === 'undefined') return null;
   try {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
     const res = await fetch(url, {
-      mode: 'cors',
+      mode: corsMode,
       signal: controller ? controller.signal : undefined,
     });
     if (timer) clearTimeout(timer);
     if (!res.ok) return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType && !contentType.startsWith('image/')) return null;
     const blob = await res.blob();
     return await new Promise<string | null>((resolve) => {
       const reader = new FileReader();
@@ -290,7 +540,7 @@ export async function preloadBasemapTilesForDocument(
   context: PrintLayoutRenderContext
 ): Promise<Record<string, string>> {
   const cache: Record<string, string> = { ...(context.tileDataUrlCache || {}) };
-  const urlsToFetch = new Set<string>();
+  const tileQueue = new Map<string, ProjectedBasemapTile>();
 
   doc.elements.forEach((el) => {
     if (el.type !== 'map' || !el.visible) return;
@@ -299,16 +549,45 @@ export async function preloadBasemapTilesForDocument(
     const extent = resolveMapExtent(el, proj.result);
     const tiles = computeBasemapTilesForMapFrame(el, proj.result, extent);
     tiles.forEach((t) => {
-      if (!cache[t.url]) urlsToFetch.add(t.url);
+      if (!cache[t.url] && !tileQueue.has(t.url)) {
+        tileQueue.set(t.url, t);
+      }
     });
   });
 
-  if (urlsToFetch.size === 0) return cache;
-  const entries = Array.from(urlsToFetch).slice(0, 32);
+  if (tileQueue.size === 0) return cache;
+  const entries = Array.from(tileQueue.values()).slice(0, 32);
+  const canUseSameOriginProxy = isHttpWebRuntime();
+
   await Promise.all(
-    entries.map(async (url) => {
-      const dataUrl = await fetchUrlAsDataUrl(url);
-      if (dataUrl) cache[url] = dataUrl;
+    entries.map(async (tile) => {
+      // 1. Offline IndexedDB / Memory cache first (zero network required)
+      const offlineHit = await readOfflineTileDataUrl(tile.url);
+      if (offlineHit) {
+        cache[tile.url] = offlineHit;
+        return;
+      }
+
+      // 2. If offline in browser, skip network waits
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
+
+      // 3. Same-origin CORS-free backend proxy (/api/map-tile) when running on web server
+      let fetched: string | null = null;
+      if (canUseSameOriginProxy) {
+        fetched = await fetchUrlAsDataUrl(tile.proxyUrl, 'same-origin');
+      }
+
+      // 4. Direct CORS fetch fallback (Capacitor APK WebView or proxy-bypass)
+      if (!fetched) {
+        fetched = await fetchUrlAsDataUrl(tile.url, 'cors');
+      }
+
+      if (fetched) {
+        cache[tile.url] = fetched;
+        await writeOfflineTileDataUrl(tile.url, fetched);
+      }
     })
   );
   return cache;
@@ -473,9 +752,11 @@ function renderMapFrameSvg(
     );
   } else if (frame.basemap !== 'none') {
     const tiles = computeBasemapTilesForMapFrame(frame, result, extent);
+    const useSameOriginProxy = isHttpWebRuntime();
     for (const tile of tiles) {
-      const cached = context.tileDataUrlCache?.[tile.url];
-      const href = cached || (options.allowDirectTileUrls ? tile.url : null);
+      const cached = context.tileDataUrlCache?.[tile.url] || MEMORY_TILE_DATA_URL_CACHE.get(tile.url);
+      const liveFallback = useSameOriginProxy ? tile.proxyUrl : tile.url;
+      const href = cached || (options.allowDirectTileUrls ? liveFallback : null);
       if (!href) continue;
       const [tlx, tly] = toMm(tile.utmRing[0]);
       const [brx, bry] = toMm(tile.utmRing[2]);
@@ -530,8 +811,17 @@ function renderMapFrameSvg(
           );
         }
       });
-      // Render road corridors between adjacent block rows/columns & highlight special roads
-      if (result.blocks.length > 0 && !result.isPrebuiltGeometry) {
+      // Render true generated GIS road corridor polygons (including Custom / Special Roads)
+      if (result.roads && result.roads.length > 0) {
+        result.roads.forEach((rd) => {
+          if (!rd.ringUtm || rd.ringUtm.length < 3) return;
+          const roadFill = rd.isSpecial ? '#F59E0B' : layer.fillColor || '#E2E8F0';
+          const roadStroke = rd.isSpecial ? '#B45309' : layer.strokeColor || '#94A3B8';
+          parts.push(
+            `<polygon points="${buildPolygonPoints(rd.ringUtm, toMm)}" fill="${escapeXml(roadFill)}" fill-opacity="${rd.isSpecial ? 0.55 : 0.4}" stroke="${escapeXml(roadStroke)}" stroke-width="${rd.isSpecial ? 0.35 : 0.15}"/>`
+          );
+        });
+      } else if (result.blocks.length > 0 && !result.isPrebuiltGeometry) {
         const blocks = result.blocks;
         const uDir = result.u;
         const vDir = result.v;
@@ -547,8 +837,12 @@ function renderMapFrameSvg(
         byCol.forEach((colBlocks, ci) => {
           const nextCol = byCol.get(ci + 1);
           if (!nextCol || nextCol.length === 0 || colBlocks.length === 0) return;
-          const absIdx = Math.abs(ci);
-          const special = spRoads.find((sr) => sr.axis === 'column' && sr.index === absIdx);
+          const absIdx = colBlocks[0].C || Math.abs(ci) + 1;
+          const special = spRoads.find(
+            (sr) =>
+              (sr.direction === 'between_columns' || sr.axis === 'column') &&
+              Math.min(sr.firstIndex ?? sr.index, sr.secondIndex ?? (sr.firstIndex ?? sr.index) + 1) === absIdx
+          );
           const refA = colBlocks[0].centerUtm;
           const refB = nextCol[0].centerUtm;
           const mid: Point2D = [(refA[0] + refB[0]) / 2, (refA[1] + refB[1]) / 2];
@@ -565,8 +859,12 @@ function renderMapFrameSvg(
         byRow.forEach((rowBlocks, rj) => {
           const nextRow = byRow.get(rj + 1);
           if (!nextRow || nextRow.length === 0 || rowBlocks.length === 0) return;
-          const absIdx = Math.abs(rj);
-          const special = spRoads.find((sr) => sr.axis === 'row' && sr.index === absIdx);
+          const absIdx = Math.min(rowBlocks[0].R || Math.abs(rj) + 1, nextRow[0].R || Math.abs(rj) + 1);
+          const special = spRoads.find(
+            (sr) =>
+              (sr.direction === 'between_rows' || sr.axis === 'row') &&
+              Math.min(sr.firstIndex ?? sr.index, sr.secondIndex ?? (sr.firstIndex ?? sr.index) + 1) === absIdx
+          );
           const refA = rowBlocks[0].centerUtm;
           const refB = nextRow[0].centerUtm;
           const mid: Point2D = [(refA[0] + refB[0]) / 2, (refA[1] + refB[1]) / 2];
@@ -835,8 +1133,14 @@ function renderLegendSvg(
   lines.push(
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor || '#FFFFFF')}" stroke="${escapeXml(el.borderColor || '#0F172A')}" stroke-width="${el.borderWidthMm ?? 0.35}" rx="0.8"/>`
   );
+  const titleFont: SvgFontSpec = {
+    fontSizeMm: titleMm,
+    fontFamily: el.fontFamily,
+    fontWeight: '800',
+  };
+  const safeTitle = truncateTextToWidthMm(el.title || 'Fure', innerW, titleFont);
   lines.push(
-    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + titleMm * 0.85).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${titleMm.toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(el.title || 'Fure')}</text>`
+    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + titleMm * 0.85).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${titleMm.toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(safeTitle)}</text>`
   );
   lines.push(
     `<line x1="${(x + pad).toFixed(2)}" y1="${(y + pad + titleMm + 1.4).toFixed(2)}" x2="${(x + w - pad).toFixed(2)}" y2="${(y + pad + titleMm + 1.4).toFixed(2)}" stroke="#CBD5E1" stroke-width="0.2"/>`
@@ -844,6 +1148,12 @@ function renderLegendSvg(
 
   const startY = y + pad + titleMm + 3.2;
   const rowH = Math.max(4.4, itemMm + 2.1);
+  const itemFont: SvgFontSpec = {
+    fontSizeMm: itemMm,
+    fontFamily: el.fontFamily,
+    fontWeight: '600',
+  };
+  const maxLabelW = Math.max(8, colW - 8.0);
 
   visibleEntries.forEach((item, idx) => {
     const colIdx = idx % cols;
@@ -868,9 +1178,10 @@ function renderLegendSvg(
     }
 
     const cnt = el.showCounts ? (item.count ?? countsMap[item.layerKey]) : undefined;
-    const lblText = cnt !== undefined && cnt > 0 ? `${item.label} (${cnt})` : item.label;
+    const rawLblText = cnt !== undefined && cnt > 0 ? `${item.label} (${cnt})` : item.label;
+    const safeLblText = truncateTextToWidthMm(rawLblText, maxLabelW, itemFont);
     lines.push(
-      `<text x="${(ix + 6.8).toFixed(2)}" y="${(iy + 2.2).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${itemMm.toFixed(2)}" font-weight="600" fill="${escapeXml(el.textColor)}">${escapeXml(lblText)}</text>`
+      `<text x="${(ix + 6.8).toFixed(2)}" y="${(iy + 2.2).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${itemMm.toFixed(2)}" font-weight="600" fill="${escapeXml(el.textColor)}">${escapeXml(safeLblText)}</text>`
     );
   });
 
@@ -1061,8 +1372,14 @@ function renderStatsSvg(
   parts.push(
     `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${escapeXml(el.backgroundColor || '#FFFFFF')}" stroke="${escapeXml(el.borderColor || '#0F172A')}" stroke-width="${el.borderWidthMm ?? 0.35}" rx="0.8"/>`
   );
+  const statTitleFont: SvgFontSpec = {
+    fontSizeMm: fontMm * 1.15,
+    fontFamily: el.fontFamily,
+    fontWeight: '800',
+  };
+  const safeStatsTitle = truncateTextToWidthMm(el.title || 'Xogta GIS', w - pad * 2, statTitleFont);
   parts.push(
-    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + fontMm).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${(fontMm * 1.15).toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(el.title || 'Xogta GIS')}</text>`
+    `<text x="${(x + pad).toFixed(2)}" y="${(y + pad + fontMm).toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${(fontMm * 1.15).toFixed(2)}" font-weight="800" fill="${escapeXml(el.textColor)}">${escapeXml(safeStatsTitle)}</text>`
   );
   parts.push(
     `<line x1="${(x + pad).toFixed(2)}" y1="${(y + pad + fontMm * 1.45).toFixed(2)}" x2="${(x + w - pad).toFixed(2)}" y2="${(y + pad + fontMm * 1.45).toFixed(2)}" stroke="#CBD5E1" stroke-width="0.2"/>`
@@ -1070,14 +1387,19 @@ function renderStatsSvg(
 
   const rowStartY = y + pad + fontMm * 2.5;
   const rowStep = Math.max(3.8, fontMm * 1.65);
+  const statLabelFont: SvgFontSpec = { fontSizeMm: fontMm, fontFamily: el.fontFamily, fontWeight: '400' };
+  const statValFont: SvgFontSpec = { fontSizeMm: fontMm, fontFamily: 'JetBrains Mono, monospace', fontWeight: '700' };
 
   el.selectedStatKeys.forEach((key, idx) => {
     const ry = rowStartY + idx * rowStep;
     if (ry + 1.5 > y + h) return;
     const item = labelsMap[key];
     if (!item) return;
+    const valW = measureTextWidthMm(item.val, statValFont);
+    const labelMaxW = Math.max(8, w - pad * 2 - valW - 2.4);
+    const safeLabel = truncateTextToWidthMm(item.label, labelMaxW, statLabelFont);
     parts.push(
-      `<text x="${(x + pad).toFixed(2)}" y="${ry.toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${fontMm.toFixed(2)}" fill="#475569">${escapeXml(item.label)}</text>` +
+      `<text x="${(x + pad).toFixed(2)}" y="${ry.toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${fontMm.toFixed(2)}" fill="#475569">${escapeXml(safeLabel)}</text>` +
         `<text x="${(x + w - pad).toFixed(2)}" y="${ry.toFixed(2)}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.textColor)}">${escapeXml(item.val)}</text>`
     );
   });
@@ -1120,8 +1442,13 @@ function renderTextOrMetadataSvg(
   }
 
   const padX = 1.5;
-  const approxChars = Math.max(6, Math.floor(((w - padX * 2) / (fontMm * 0.56))));
-  const wrapped = wrapTextLines(content, approxChars);
+  const textFont: SvgFontSpec = {
+    fontSizeMm: fontMm,
+    fontFamily: el.fontFamily,
+    fontWeight,
+    fontStyle,
+  };
+  const wrapped = wrapTextLinesWithMetrics(content, Math.max(5, w - padX * 2), textFont);
   const anchor = el.textAlign === 'center' ? 'middle' : el.textAlign === 'right' ? 'end' : 'start';
   const tx =
     el.textAlign === 'center' ? x + w / 2 : el.textAlign === 'right' ? x + w - padX : x + padX;
@@ -1174,10 +1501,27 @@ function renderTableSvg(el: TableElement): string {
   );
 
   let curY = y;
+  const cellMaxW = Math.max(5, colW - 3.6);
+  const headFont: SvgFontSpec = {
+    fontSizeMm: fontMm,
+    fontFamily: 'Plus Jakarta Sans, sans-serif',
+    fontWeight: '700',
+  };
+  const cellFont: SvgFontSpec = {
+    fontSizeMm: fontMm * 0.94,
+    fontFamily: 'JetBrains Mono, Plus Jakarta Sans, sans-serif',
+    fontWeight: '400',
+  };
+
   if (el.title) {
     const titleH = fontMm * 2.1;
+    const safeTableTitle = truncateTextToWidthMm(el.title, Math.max(8, w - 4), {
+      fontSizeMm: fontMm * 1.1,
+      fontFamily: 'Plus Jakarta Sans, sans-serif',
+      fontWeight: '800',
+    });
     parts.push(
-      `<text x="${(x + 2).toFixed(2)}" y="${(curY + titleH * 0.68).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 1.1).toFixed(2)}" font-weight="800" fill="${escapeXml(el.cellTextColor)}">${escapeXml(el.title)}</text>`
+      `<text x="${(x + 2).toFixed(2)}" y="${(curY + titleH * 0.68).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 1.1).toFixed(2)}" font-weight="800" fill="${escapeXml(el.cellTextColor)}">${escapeXml(safeTableTitle)}</text>`
     );
     curY += titleH;
   }
@@ -1188,8 +1532,9 @@ function renderTableSvg(el: TableElement): string {
   );
   el.headers.forEach((hd, cIdx) => {
     const hx = x + cIdx * colW + 1.8;
+    const safeHd = truncateTextToWidthMm(hd, cellMaxW, headFont);
     parts.push(
-      `<text x="${hx.toFixed(2)}" y="${(curY + headH * 0.62).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.headerTextColor)}">${escapeXml(hd)}</text>`
+      `<text x="${hx.toFixed(2)}" y="${(curY + headH * 0.62).toFixed(2)}" font-family="Plus Jakarta Sans, sans-serif" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.headerTextColor)}">${escapeXml(safeHd)}</text>`
     );
   });
   curY += headH;
@@ -1209,8 +1554,9 @@ function renderTableSvg(el: TableElement): string {
     );
     row.slice(0, cols).forEach((cell, cIdx) => {
       const cx = x + cIdx * colW + 1.8;
+      const safeCell = truncateTextToWidthMm(cell, cellMaxW, cellFont);
       parts.push(
-        `<text x="${cx.toFixed(2)}" y="${(ry + rowH * 0.64).toFixed(2)}" font-family="JetBrains Mono, Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 0.94).toFixed(2)}" fill="${escapeXml(el.cellTextColor)}">${escapeXml(cell)}</text>`
+        `<text x="${cx.toFixed(2)}" y="${(ry + rowH * 0.64).toFixed(2)}" font-family="JetBrains Mono, Plus Jakarta Sans, sans-serif" font-size="${(fontMm * 0.94).toFixed(2)}" fill="${escapeXml(el.cellTextColor)}">${escapeXml(safeCell)}</text>`
       );
     });
   });

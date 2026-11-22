@@ -52,6 +52,95 @@ async function startServer() {
     });
   });
 
+  // Allowlisted CORS-free Basemap Tile Proxy with LRU in-memory cache for Print Layout exports (PNG/JPG/PDF)
+  const tileCache = new Map<string, { buf: Buffer; contentType: string; cachedAt: number }>();
+  const MAX_TILE_CACHE_ITEMS = 400;
+
+  const TILE_PROVIDER_BUILDERS: Record<string, (z: number, x: number, y: number) => string> = {
+    osm: (z, x, y) => `https://tile.openstreetmap.org/${z}/${x}/${y}.png`,
+    satellite: (z, x, y) =>
+      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
+    google_satellite: (z, x, y) => `https://mt1.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`,
+    terrain: (z, x, y) =>
+      `https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/${z}/${y}/${x}`,
+  };
+
+  app.get('/api/map-tile', async (req, res) => {
+    const provider = String(req.query.provider || '');
+    const z = Number(req.query.z);
+    const x = Number(req.query.x);
+    const y = Number(req.query.y);
+
+    const builder = TILE_PROVIDER_BUILDERS[provider];
+    if (
+      !builder ||
+      !Number.isInteger(z) ||
+      z < 0 ||
+      z > 20 ||
+      !Number.isInteger(x) ||
+      !Number.isInteger(y) ||
+      x < 0 ||
+      y < 0 ||
+      x >= Math.pow(2, z) ||
+      y >= Math.pow(2, z)
+    ) {
+      res.status(400).json({ ok: false, error: 'Invalid tile provider or coordinates.' });
+      return;
+    }
+
+    const cacheKey = `${provider}/${z}/${x}/${y}`;
+    const hit = tileCache.get(cacheKey);
+    if (hit) {
+      // Touch LRU position
+      tileCache.delete(cacheKey);
+      tileCache.set(cacheKey, hit);
+      res.setHeader('Content-Type', hit.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Tile-Cache', 'HIT');
+      res.send(hit.buf);
+      return;
+    }
+
+    try {
+      const upstreamUrl = builder(z, x, y);
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const upstream = await fetch(upstreamUrl, {
+        headers: {
+          'User-Agent': 'Beerta-Dhaxalka-GIS/2.0 (PrintLayout)',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        res.status(502).json({ ok: false, error: `Tile upstream HTTP ${upstream.status}` });
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || 'image/png';
+      if (!contentType.startsWith('image/')) {
+        res.status(502).json({ ok: false, error: 'Upstream response is not an image.' });
+        return;
+      }
+
+      const arrBuf = await upstream.arrayBuffer();
+      const buf = Buffer.from(arrBuf);
+      if (tileCache.size >= MAX_TILE_CACHE_ITEMS) {
+        const oldestKey = tileCache.keys().next().value;
+        if (oldestKey) tileCache.delete(oldestKey);
+      }
+      tileCache.set(cacheKey, { buf, contentType, cachedAt: Date.now() });
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('X-Tile-Cache', 'MISS');
+      res.send(buf);
+    } catch {
+      res.status(504).json({ ok: false, error: 'Tile fetch timed out or failed offline.' });
+    }
+  });
+
   app.post('/api/sahanka-ai/analyze', async (req, res) => {
     try {
       const ai = getGeminiClient();

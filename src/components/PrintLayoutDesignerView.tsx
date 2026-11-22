@@ -68,6 +68,7 @@ import {
   exportPrintLayoutPdf,
   exportPrintLayoutRaster,
   exportPrintLayoutSvg,
+  preloadBasemapTilesForDocument,
   PrintLayoutRenderContext,
   resolveProjectGisData,
 } from '../utils/printLayoutSvgEngine';
@@ -201,7 +202,9 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     setHistory((prev) => pushLayoutHistory(prev, nextDoc));
   };
 
-  const renderContext: PrintLayoutRenderContext = useMemo(
+  const [preloadedTileCache, setPreloadedTileCache] = useState<Record<string, string>>({});
+
+  const baseRenderContext: PrintLayoutRenderContext = useMemo(
     () => ({
       savedCases,
       activeCaseId,
@@ -209,6 +212,50 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
       liveSubdivisionResult,
     }),
     [savedCases, activeCaseId, liveSubdivisionState, liveSubdivisionResult]
+  );
+
+  // Warm IndexedDB offline tile store whenever visible MapFrames select an online basemap
+  const activeRasterMapsKey = useMemo(
+    () =>
+      doc.elements
+        .filter(
+          (el): el is MapFrameElement =>
+            el.type === 'map' &&
+            el.visible &&
+            el.basemap !== 'none' &&
+            el.basemap !== 'offline_vector'
+        )
+        .map((m) => `${m.id}:${m.projectId}:${m.basemap}:${JSON.stringify(m.extent || null)}`)
+        .join('|'),
+    [doc.elements]
+  );
+
+  useEffect(() => {
+    if (!activeRasterMapsKey) return;
+    let cancelled = false;
+    preloadBasemapTilesForDocument(doc, {
+      ...baseRenderContext,
+      tileDataUrlCache: preloadedTileCache,
+    })
+      .then((nextCache) => {
+        if (!cancelled && Object.keys(nextCache).length > Object.keys(preloadedTileCache).length) {
+          setPreloadedTileCache(nextCache);
+        }
+      })
+      .catch(() => {
+        // Silent fallback — vector layers remain unaffected offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRasterMapsKey, baseRenderContext]);
+
+  const renderContext: PrintLayoutRenderContext = useMemo(
+    () => ({
+      ...baseRenderContext,
+      tileDataUrlCache: preloadedTileCache,
+    }),
+    [baseRenderContext, preloadedTileCache]
   );
 
   const pageElements = useMemo(
