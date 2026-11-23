@@ -675,6 +675,7 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
               activeMapFrame={activeMapFrame}
               savedCases={savedCases}
               onClose={() => setOpenLeftTab(null)}
+              onSelectElement={(id) => setSelectedElementId(id)}
               onUpdateElement={handleUpdateElement}
               onInsertLegend={() =>
                 handleInsertElement(

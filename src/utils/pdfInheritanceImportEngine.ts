@@ -239,9 +239,9 @@ export function matchAssigneeNameToHeirOrSpecial(
 }
 
 const PLOT_ID_SCAN_REGEX =
-  /\b(R\d{1,3}[-_\s]?C\d{1,3}[-_\s]?P\d{1,3}(?:[-_\s]?H[12])?|B\d{1,3}[-_\s]?P\d{1,3}(?:[-_\s]?H[12])?|PLOT\s*#?\s*\d{1,3}|P[-_]?\d{1,3})\b/gi;
+  /\b([CR]\d{1,3}[-_\s]?[RC]\d{1,3}[-_\s]?P\d{1,3}(?:[-_\s]?H[12])?|B\d{1,3}[-_\s]?P\d{1,3}(?:[-_\s]?H[12])?|PLOT\s*#?\s*\d{1,3}|P[-_]?\d{1,3})\b/gi;
 
-const BLOCK_HEADING_REGEX = /\b(?:BLOCK|BLK)\s*[:#-]?\s*(R\d{1,3}[-_]C\d{1,3}|B\d{1,3})\b/i;
+const BLOCK_HEADING_REGEX = /\b(?:BLOCK|BLK)\s*[:#-]?\s*([CR]\d{1,3}[-_][RC]\d{1,3}|B\d{1,3})\b/i;
 
 function cleanStrippedAssigneeText(raw: string): string {
   return raw

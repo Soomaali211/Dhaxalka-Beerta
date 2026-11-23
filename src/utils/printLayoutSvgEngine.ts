@@ -12,6 +12,7 @@ import {
   LayoutElement,
   LegendElement,
   LegendEntryConfig,
+  MapFrameBoundaryClippingConfig,
   MapFrameElement,
   MapFrameExtent,
   MetadataElement,
@@ -23,6 +24,13 @@ import {
   TableElement,
   TextElement,
 } from '../types/printLayout';
+import {
+  clipPolygonRingToBoundaryUtm,
+  clipPolylineToBoundaryUtm,
+  findSafeClippedLabelPointUtm,
+  OfficialBoundaryClipContext,
+  resolveOfficialBoundaryContext,
+} from './boundaryDisplayClipper';
 import { hydrateCaseSubdivisionSnapshot } from './caseManagementEngine';
 import { computeLandSubdivision } from './landSubdivisionEngine';
 import { buildMultiPagePdfBytes, dataUrlToUint8Array, PdfRasterPageInput } from './pdfBinaryWriter';
@@ -684,6 +692,40 @@ function getLabelPosForRect(
   return [cx, cy];
 }
 
+function isGeneratedPlotHalfPlot(p: GeneratedPlot): boolean {
+  return (
+    !p.full &&
+    (p.htmlStatus === 'partial' ||
+      p.halfPlotValidation?.validationStatus === 'half_plot_valid' ||
+      p.halfPlotValidation?.validationStatus === 'half_plot_invalid' ||
+      p.halfPlotValidation?.boundaryRelation === 'boundary_clipped')
+  );
+}
+
+function getClippedPolygonRings(
+  ringUtm: Point2D[],
+  shouldClip: boolean,
+  boundaryCtx: OfficialBoundaryClipContext | null
+): Point2D[][] {
+  if (!ringUtm || ringUtm.length < 3) return [];
+  if (!shouldClip || !boundaryCtx) {
+    return [ringUtm];
+  }
+  return clipPolygonRingToBoundaryUtm(ringUtm, boundaryCtx);
+}
+
+function getClippedPolylines(
+  lineUtm: Point2D[],
+  shouldClip: boolean,
+  boundaryCtx: OfficialBoundaryClipContext | null
+): Point2D[][] {
+  if (!lineUtm || lineUtm.length < 2) return [];
+  if (!shouldClip || !boundaryCtx) {
+    return [lineUtm];
+  }
+  return clipPolylineToBoundaryUtm(lineUtm, boundaryCtx);
+}
+
 function renderMapFrameSvg(
   frame: MapFrameElement,
   context: PrintLayoutRenderContext,
@@ -787,7 +829,15 @@ function renderMapFrameSvg(
     }
   }
 
-  // 3. Sorted Layers inside Map Frame
+  // 3. Sorted Layers inside Map Frame (with optional independent Boundary Clipping per layer)
+  const boundaryClipCtx = resolveOfficialBoundaryContext(state, result);
+  const clipCfg: MapFrameBoundaryClippingConfig = {
+    blocks: Boolean(frame.boundaryClipping?.blocks),
+    plots: Boolean(frame.boundaryClipping?.plots),
+    halfPlots: Boolean(frame.boundaryClipping?.halfPlots),
+    roads: Boolean(frame.boundaryClipping?.roads),
+  };
+
   const sortedLayers = [...frame.layers]
     .filter((l) => l.visible)
     .sort((a, b) => a.order - b.order);
@@ -797,18 +847,38 @@ function renderMapFrameSvg(
   for (const layer of sortedLayers) {
     const op = layer.opacity ?? 1;
     if (layer.id === 'boundaries' && result.bring.length >= 3) {
-      parts.push(
-        `<polygon points="${buildPolygonPoints(result.bring, toMm)}" fill="${escapeXml(layer.fillColor || 'none')}" fill-opacity="${op}" stroke="${escapeXml(layer.strokeColor || '#E31A1C')}" stroke-width="${layer.strokeWidth ?? 0.65}" stroke-opacity="${op}"/>`
-      );
+      const boundaryRings =
+        boundaryClipCtx && boundaryClipCtx.ringsUtm.length > 1
+          ? boundaryClipCtx.ringsUtm
+          : [result.bring];
+      boundaryRings.forEach((bRing) => {
+        if (bRing.length < 3) return;
+        parts.push(
+          `<polygon points="${buildPolygonPoints(bRing, toMm)}" fill="${escapeXml(layer.fillColor || 'none')}" fill-opacity="${op}" stroke="${escapeXml(layer.strokeColor || '#E31A1C')}" stroke-width="${layer.strokeWidth ?? 0.65}" stroke-opacity="${op}"/>`
+        );
+      });
     } else if (layer.id === 'roads') {
       parts.push(`<g opacity="${op}">`);
-      // Render uploaded road polylines
+      // Render uploaded road polylines / road polygons
       (state.roadItems || []).forEach((rd) => {
-        if (rd.coords.length >= 2) {
+        if (rd.type === 'Polygon' && rd.coords.length >= 3) {
+          const utmRing = rd.coords.map((pt) => result.fwd(pt));
+          const ringsToDraw = getClippedPolygonRings(utmRing, clipCfg.roads, boundaryClipCtx);
+          ringsToDraw.forEach((ring) => {
+            if (ring.length < 3) return;
+            parts.push(
+              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(layer.fillColor || '#E2E8F0')}" fill-opacity="0.45" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.2, layer.strokeWidth ?? 0.35)}"/>`
+            );
+          });
+        } else if (rd.coords.length >= 2) {
           const utmLine = rd.coords.map((pt) => result.fwd(pt));
-          parts.push(
-            `<polyline points="${buildPolylinePoints(utmLine, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.4, (layer.strokeWidth ?? 0.35) * 1.8)}" stroke-linecap="round" stroke-linejoin="round"/>`
-          );
+          const segsToDraw = getClippedPolylines(utmLine, clipCfg.roads, boundaryClipCtx);
+          segsToDraw.forEach((seg) => {
+            if (seg.length < 2) return;
+            parts.push(
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.4, (layer.strokeWidth ?? 0.35) * 1.8)}" stroke-linecap="round" stroke-linejoin="round"/>`
+            );
+          });
         }
       });
       // Render true generated GIS road corridor polygons (including Custom / Special Roads)
@@ -817,9 +887,13 @@ function renderMapFrameSvg(
           if (!rd.ringUtm || rd.ringUtm.length < 3) return;
           const roadFill = rd.isSpecial ? '#F59E0B' : layer.fillColor || '#E2E8F0';
           const roadStroke = rd.isSpecial ? '#B45309' : layer.strokeColor || '#94A3B8';
-          parts.push(
-            `<polygon points="${buildPolygonPoints(rd.ringUtm, toMm)}" fill="${escapeXml(roadFill)}" fill-opacity="${rd.isSpecial ? 0.55 : 0.4}" stroke="${escapeXml(roadStroke)}" stroke-width="${rd.isSpecial ? 0.35 : 0.15}"/>`
-          );
+          const ringsToDraw = getClippedPolygonRings(rd.ringUtm, clipCfg.roads, boundaryClipCtx);
+          ringsToDraw.forEach((ring) => {
+            if (ring.length < 3) return;
+            parts.push(
+              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(roadFill)}" fill-opacity="${rd.isSpecial ? 0.55 : 0.4}" stroke="${escapeXml(roadStroke)}" stroke-width="${rd.isSpecial ? 0.35 : 0.15}"/>`
+            );
+          });
         });
       } else if (result.blocks.length > 0 && !result.isPrebuiltGeometry) {
         const blocks = result.blocks;
@@ -852,9 +926,13 @@ function renderMapFrameSvg(
           const p2: Point2D = [mid[0] + vDir[0] * maxV, mid[1] + vDir[1] * maxV];
           const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
           const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rU) * scale));
-          parts.push(
-            `<line x1="${toMm(p1)[0].toFixed(2)}" y1="${toMm(p1)[1].toFixed(2)}" x2="${toMm(p2)[0].toFixed(2)}" y2="${toMm(p2)[1].toFixed(2)}" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
-          );
+          const segsToDraw = getClippedPolylines([p1, p2], clipCfg.roads, boundaryClipCtx);
+          segsToDraw.forEach((seg) => {
+            if (seg.length < 2) return;
+            parts.push(
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+            );
+          });
         });
         byRow.forEach((rowBlocks, rj) => {
           const nextRow = byRow.get(rj + 1);
@@ -872,9 +950,13 @@ function renderMapFrameSvg(
           const p2: Point2D = [mid[0] + uDir[0] * 250, mid[1] + uDir[1] * 250];
           const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
           const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rV) * scale));
-          parts.push(
-            `<line x1="${toMm(p1)[0].toFixed(2)}" y1="${toMm(p1)[1].toFixed(2)}" x2="${toMm(p2)[0].toFixed(2)}" y2="${toMm(p2)[1].toFixed(2)}" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
-          );
+          const segsToDraw = getClippedPolylines([p1, p2], clipCfg.roads, boundaryClipCtx);
+          segsToDraw.forEach((seg) => {
+            if (seg.length < 2) return;
+            parts.push(
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+            );
+          });
         });
       }
       parts.push(`</g>`);
@@ -887,9 +969,13 @@ function renderMapFrameSvg(
           isExcl && state.blockMetadata?.[blk.id]?.excludedColorHex
             ? state.blockMetadata[blk.id].excludedColorHex!
             : layer.fillColor || '#DCFCE7';
-        parts.push(
-          `<polygon points="${buildPolygonPoints(blk.rect, toMm)}" fill="${escapeXml(fillCol)}" fill-opacity="0.35" stroke="${escapeXml(layer.strokeColor || '#0F172A')}" stroke-width="${layer.strokeWidth ?? 0.45}"/>`
-        );
+        const ringsToDraw = getClippedPolygonRings(blk.rect, clipCfg.blocks, boundaryClipCtx);
+        ringsToDraw.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fillCol)}" fill-opacity="0.35" stroke="${escapeXml(layer.strokeColor || '#0F172A')}" stroke-width="${layer.strokeWidth ?? 0.45}"/>`
+          );
+        });
       });
       parts.push(`</g>`);
     } else if (layer.id === 'plots') {
@@ -902,19 +988,28 @@ function renderMapFrameSvg(
         if (p.rect.length < 3) return;
         const meta = state.plotMetadata?.[p.id];
         if (meta?.isExcludedFromDivision) return; // drawn in special_plots layer
-        const isHalf = !p.full && (p.htmlStatus === 'partial' || p.halfPlotValidation?.validationStatus === 'half_plot_valid');
+        const isHalf = isGeneratedPlotHalfPlot(p);
+        const shouldClipPlot = isHalf ? clipCfg.halfPlots : clipCfg.plots;
         const fill = isHalf ? '#FEF08A' : layer.fillColor || '#FFFFFF';
         const stroke = isHalf ? '#CA8A04' : layer.strokeColor || '#1E293B';
-        parts.push(
-          `<polygon points="${buildPolygonPoints(p.rect, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.72" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.25}"/>`
-        );
+        const ringsToDraw = getClippedPolygonRings(p.rect, shouldClipPlot, boundaryClipCtx);
+        ringsToDraw.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.72" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.25}"/>`
+          );
+        });
       });
-      // Valid counted HTML half-plots
+      // Valid counted HTML half-plots (controlled independently by clipCfg.halfPlots)
       (result.htmlHalvesCounted || []).forEach((hp) => {
         if (hp.rect.length < 3) return;
-        parts.push(
-          `<polygon points="${buildPolygonPoints(hp.rect, toMm)}" fill="#FDE047" fill-opacity="0.55" stroke="#A16207" stroke-width="0.22" stroke-dasharray="0.6 0.4"/>`
-        );
+        const ringsToDraw = getClippedPolygonRings(hp.rect, clipCfg.halfPlots, boundaryClipCtx);
+        ringsToDraw.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="#FDE047" fill-opacity="0.55" stroke="#A16207" stroke-width="0.22" stroke-dasharray="0.6 0.4"/>`
+          );
+        });
       });
       parts.push(`</g>`);
     } else if (layer.id === 'special_plots') {
@@ -929,14 +1024,20 @@ function renderMapFrameSvg(
         if (!meta?.isExcludedFromDivision && !blockMeta?.isExcludedFromDivision && !p.specialAreaName) {
           return;
         }
+        const isHalf = isGeneratedPlotHalfPlot(p);
+        const shouldClipPlot = isHalf ? clipCfg.halfPlots : clipCfg.plots;
         const fill =
           meta?.excludedColorHex ||
           blockMeta?.excludedColorHex ||
           layer.fillColor ||
           '#C4B5FD';
-        parts.push(
-          `<polygon points="${buildPolygonPoints(p.rect, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.82" stroke="${escapeXml(layer.strokeColor || '#7C3AED')}" stroke-width="${layer.strokeWidth ?? 0.35}"/>`
-        );
+        const ringsToDraw = getClippedPolygonRings(p.rect, shouldClipPlot, boundaryClipCtx);
+        ringsToDraw.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.82" stroke="${escapeXml(layer.strokeColor || '#7C3AED')}" stroke-width="${layer.strokeWidth ?? 0.35}"/>`
+          );
+        });
       });
       (result.specialAreas || []).forEach((sa) => {
         if (sa.ring.length < 3) return;
@@ -999,10 +1100,16 @@ function renderMapFrameSvg(
   if (lbl.showBlockIds && layerById['blocks']) {
     result.blocks.forEach((blk) => {
       if (blk.id === '__IMPORTED_PLOTS__' || blk.rect.length < 3) return;
-      const posUtm =
+      const preferredPos =
         lbl.placement === 'centroid'
           ? blk.centerUtm
           : getLabelPosForRect(blk.rect, lbl.placement);
+      let posUtm: Point2D | null = preferredPos;
+      if (clipCfg.blocks && boundaryClipCtx) {
+        const clippedRings = clipPolygonRingToBoundaryUtm(blk.rect, boundaryClipCtx);
+        posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
+      }
+      if (!posUtm) return;
       const [lx, ly] = toMm(posUtm);
       parts.push(
         `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${blockFontMm.toFixed(2)}" font-weight="800" fill="${escapeXml(lbl.textColor)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.45" paint-order="stroke">${escapeXml(blk.id)}</text>`
@@ -1017,10 +1124,18 @@ function renderMapFrameSvg(
         : result.plots;
     plotsToLabel.forEach((p) => {
       if (p.rect.length < 3) return;
-      const posUtm =
+      const isHalf = isGeneratedPlotHalfPlot(p);
+      const shouldClipThisPlot = isHalf ? clipCfg.halfPlots : clipCfg.plots;
+      const preferredPos =
         lbl.placement === 'centroid'
           ? p.centerUtm
           : getLabelPosForRect(p.rect, lbl.placement);
+      let posUtm: Point2D | null = preferredPos;
+      if (shouldClipThisPlot && boundaryClipCtx) {
+        const clippedRings = clipPolygonRingToBoundaryUtm(p.rect, boundaryClipCtx);
+        posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
+      }
+      if (!posUtm) return;
       const [lx, ly] = toMm(posUtm);
       const shortPlotLabel = p.no ? `P${p.no}` : p.id;
       parts.push(

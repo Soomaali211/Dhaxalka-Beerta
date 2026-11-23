@@ -107,6 +107,13 @@ export interface LayoutElementBase {
   borderWidthMm?: number;
 }
 
+export interface MapFrameBoundaryClippingConfig {
+  blocks: boolean;
+  plots: boolean;
+  halfPlots: boolean;
+  roads: boolean;
+}
+
 export interface MapFrameElement extends LayoutElementBase {
   type: 'map';
   projectId: string;
@@ -119,6 +126,8 @@ export interface MapFrameElement extends LayoutElementBase {
   coordFormat: 'utm' | 'wgs84';
   gridIntervalM: number;
   showMapGrid: boolean;
+  /** Independent per-frame Farm Boundary clipping controls */
+  boundaryClipping?: MapFrameBoundaryClippingConfig;
 }
 
 export type LegendSymbolType = 'polygon' | 'line' | 'point' | 'hatch';

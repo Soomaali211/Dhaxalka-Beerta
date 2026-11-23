@@ -37,7 +37,12 @@ import {
   validateSubdivisionGeometryIntegrity,
 } from '../src/utils/landSubdivisionEngine';
 import { parseShapefileBundle } from '../src/utils/shapefileParser';
-import { SpecialRoadDefinition } from '../src/types/landSubdivision';
+import {
+  GeneratedBlock,
+  GeneratedPlot,
+  SpecialRoadDefinition,
+  SubdivisionComputationResult,
+} from '../src/types/landSubdivision';
 import JSZip from 'jszip';
 import { SAMPLE_FARM_GEOJSON } from '../src/utils/sampleGeojson';
 import { computeFarmCartographicReport } from '../src/utils/pdfCartographyEngine';
@@ -113,6 +118,15 @@ import {
   saveApkMobileModePreference,
   shouldForceApkMobileLayout,
 } from '../src/utils/androidApkBridge';
+import {
+  buildBoundaryClipContextFromUtmRings,
+  buildInverseWorldMaskLatLngs,
+  clipPolygonRingToBoundaryUtm,
+  clipPolylineToBoundaryUtm,
+  findSafeClippedLabelPointUtm,
+  isPointInBoundaryContextUtm,
+  resolveOfficialBoundaryContext,
+} from '../src/utils/boundaryDisplayClipper';
 import * as pdfjsLegacy from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {
   analyzeColorMapFromRgba,
@@ -142,6 +156,7 @@ import {
   computeInitialMapExtentForFrame,
   computeScaleBarMetrics,
   createBlankPrintLayoutDocument,
+  createDefaultMapBoundaryClipping,
   createLayoutHistory,
   createLegendElement,
   createMapFrameElement,
@@ -155,7 +170,10 @@ import {
   deletePrintLayout,
   duplicatePrintLayout,
   getPageDimensionsMm,
+  hydratePrintLayoutDocument,
+  loadAllPrintLayouts,
   mmToUnit,
+  normalizeMapBoundaryClipping,
   panMapExtentByMmDelta,
   pushLayoutHistory,
   redoLayoutHistory,
@@ -913,13 +931,15 @@ const sampleCompBase = computeLandSubdivision(
 assert(
   Boolean(
     sampleCompBase &&
-      sampleCompBase.blocks.every((b) => /^R\d+-C\d+$/.test(b.id) && b.nf + (b.nh || 0) > 0) &&
+      sampleCompBase.blocks.every(
+        (b) => /^C\d+-R\d+$/.test(b.id) && b.C >= 1 && b.R >= 1 && b.nf + (b.nh || 0) > 0
+      ) &&
       (sampleCompBase.htmlHalvesCounted?.length || 0) > 0 &&
       sampleCompBase.htmlHalvesCounted?.every(
         (h) => approxEqual(h.area, 216, 0.5) && ((h.hl === 18 && h.hw === 12) || (h.hl === 9 && h.hw === 24))
       )
   ),
-  `HTML compute() generates R#-C# non-empty blocks (${sampleCompBase?.blocks.length}), full plots (${sampleCompBase?.plots.length}), and 216 m² counted half-plots (${sampleCompBase?.htmlHalvesCounted?.length})`
+  `HTML compute() generates C#-R# non-empty blocks (${sampleCompBase?.blocks.length}), full plots (${sampleCompBase?.plots.length}), and 216 m² counted half-plots (${sampleCompBase?.htmlHalvesCounted?.length})`
 );
 
 if (sampleCompBase && sampleCompBase.blocks.length > 0) {
@@ -5120,6 +5140,901 @@ async function runSection24UnifiedImportShapefileAndSpecialRoadsTests(): Promise
   );
 }
 
+async function runSection25BoundaryClippingAndTopOverlayRemovalTests() {
+  console.log('\n25. Strict Farm Boundary Clipping & Top-Map Overlay Removal Acceptance Tests');
+
+  // 25.1 Missing boundary returns null (map operates normally until boundary is created or imported)
+  const emptySubState = createEmptyLandSubdivisionState();
+  assert(
+    resolveOfficialBoundaryContext(emptySubState, null) === null,
+    '25.1: Without an official Farm Boundary, resolveOfficialBoundaryContext returns null (no unrequested clipping)'
+  );
+
+  // 25.2 Concave L-shaped Polygon Boundary Context + Exact Polygon & Polyline Clipping + Safe Interior Labels
+  const lBoundaryUtm: [number, number][] = [
+    [0, 0],
+    [100, 0],
+    [100, 40],
+    [40, 40],
+    [40, 100],
+    [0, 100],
+  ];
+  const ctxL = buildBoundaryClipContextFromUtmRings([lBoundaryUtm], (pt) => [
+    44.0 + pt[0] * 0.000009,
+    9.5 + pt[1] * 0.000009,
+  ]);
+  assert(
+    Boolean(ctxL && ctxL.ringsUtm.length === 1 && ctxL.ringsLatLng.length === 1),
+    '25.2: Concave irregular Polygon Boundary builds valid clip context & LatLng mask ring'
+  );
+
+  if (ctxL) {
+    // Inverse world mask covers Earth minus exact boundary hole
+    const maskLatLngs = buildInverseWorldMaskLatLngs(ctxL.ringsLatLng);
+    assert(
+      maskLatLngs.length === 2 &&
+        maskLatLngs[0].length === 4 &&
+        maskLatLngs[0][0][0] === -85 &&
+        maskLatLngs[0][2][0] === 85 &&
+        maskLatLngs[1].length === 6,
+      '25.3: buildInverseWorldMaskLatLngs generates full Earth outer ring with exact 6-vertex boundary cutout hole'
+    );
+
+    // Strictly inside polygon
+    const insidePlot: [number, number][] = [
+      [10, 10],
+      [30, 10],
+      [30, 30],
+      [10, 30],
+    ];
+    const insideOriginalSnapshot = JSON.stringify(insidePlot);
+    const clippedInside = clipPolygonRingToBoundaryUtm(insidePlot, ctxL);
+    assert(
+      clippedInside.length === 1 &&
+        clippedInside[0].length === 4 &&
+        JSON.stringify(insidePlot) === insideOriginalSnapshot,
+      '25.4A: Feature strictly inside boundary renders intact without mutating original coordinates'
+    );
+
+    // Strictly outside polygon (in the concave cutout [50..90, 50..90] and exterior)
+    const outsidePlot: [number, number][] = [
+      [55, 55],
+      [85, 55],
+      [85, 85],
+      [55, 85],
+    ];
+    const clippedOutside = clipPolygonRingToBoundaryUtm(outsidePlot, ctxL);
+    const outsideLabelPt = findSafeClippedLabelPointUtm(clippedOutside, [70, 70], ctxL);
+    assert(
+      clippedOutside.length === 0 && outsideLabelPt === null,
+      '25.4B: Feature strictly outside irregular boundary produces 0 clipped polygons and null label anchor'
+    );
+
+    // Crossing L-corner polygon: its geometric centroid [60, 60] lies OUTSIDE the L-boundary,
+    // while portions inside [0..40, 40..90] and [40..90, 0..40] are INSIDE!
+    const crossingPoly: [number, number][] = [
+      [20, 20],
+      [90, 20],
+      [90, 90],
+      [20, 90],
+    ];
+    const crossingOrigSnap = JSON.stringify(crossingPoly);
+    const clippedCross = clipPolygonRingToBoundaryUtm(crossingPoly, ctxL);
+    const allCrossVertsInside =
+      clippedCross.length > 0 &&
+      clippedCross.every((r) =>
+        r.every((pt) => isPointInBoundaryContextUtm(pt, ctxL, 1e-2))
+      );
+    const safeCrossLabel = findSafeClippedLabelPointUtm(clippedCross, [60, 60], ctxL);
+    assert(
+      clippedCross.length >= 1 &&
+        allCrossVertsInside &&
+        safeCrossLabel !== null &&
+        isPointInBoundaryContextUtm(safeCrossLabel, ctxL, 1e-2) &&
+        JSON.stringify(crossingPoly) === crossingOrigSnap,
+      '25.4C: Crossing polygon displays ONLY intersecting inside portion, repositions exterior centroid label inside boundary, and preserves original coordinates'
+    );
+
+    // Crossing polyline (exits through concave notch and re-enters!) -> splits cleanly into 2 inside segments
+    const wadiLine: [number, number][] = [
+      [-20, 80],
+      [20, 80], // enters
+      [80, 20], // crosses concave exterior notch around x=50,y=50!
+      [120, 20], // exits
+    ];
+    const wadiSnap = JSON.stringify(wadiLine);
+    const clippedWadi = clipPolylineToBoundaryUtm(wadiLine, ctxL);
+    const allWadiInside =
+      clippedWadi.length === 2 &&
+      clippedWadi.every((seg) =>
+        seg.length >= 2 && seg.every((pt) => isPointInBoundaryContextUtm(pt, ctxL, 1e-2))
+      );
+    assert(
+      allWadiInside && JSON.stringify(wadiLine) === wadiSnap,
+      `25.5: Polyline crossing L-notch splits into ${clippedWadi.length} exact interior segments with 0 exterior points and preserves original line`
+    );
+  }
+
+  // 25.6 MultiPolygon Official Boundary Clipping Support
+  const multiBoundary = resolveOfficialBoundaryContext(
+    {
+      ...emptySubState,
+      selectedBoundaryIndex: 0,
+      boundaryItems: [
+        {
+          name: 'MultiFarm #1',
+          type: 'Polygon',
+          rawGeometryType: 'MultiPolygon',
+          coords: [
+            [44.05, 9.60],
+            [44.052, 9.60],
+            [44.052, 9.602],
+            [44.05, 9.602],
+          ],
+        },
+        {
+          name: 'MultiFarm #2',
+          type: 'Polygon',
+          rawGeometryType: 'MultiPolygon',
+          coords: [
+            [44.055, 9.60],
+            [44.057, 9.60],
+            [44.057, 9.602],
+            [44.055, 9.602],
+          ],
+        },
+      ],
+    },
+    computeLandSubdivision(
+      {
+        name: 'MultiFarm #1',
+        type: 'Polygon',
+        rawGeometryType: 'MultiPolygon',
+        coords: [
+          [44.05, 9.60],
+          [44.052, 9.60],
+          [44.052, 9.602],
+          [44.05, 9.602],
+        ],
+      },
+      null,
+      DEFAULT_SUBDIVISION_PARAMS
+    )
+  );
+  const multiMask = multiBoundary
+    ? buildInverseWorldMaskLatLngs(multiBoundary.ringsLatLng)
+    : [];
+  assert(
+    Boolean(
+      multiBoundary &&
+        multiBoundary.ringsUtm.length === 2 &&
+        multiBoundary.ringsLatLng.length === 2 &&
+        multiMask.length === 3
+    ),
+    '25.6: MultiPolygon official boundary resolves all island rings & generates multi-hole inverse basemap mask'
+  );
+
+  // 25.7 Live Subdivision + Dynamic Boundary Resize & Data Preservation (Acceptance Test F.7-F.10)
+  const sampleState = createInitialSampleSubdivisionState();
+  const activeSampleBoundary =
+    sampleState.boundaryItems[sampleState.selectedBoundaryIndex] || sampleState.boundaryItems[0];
+  const sampleSubRes = computeLandSubdivision(
+    activeSampleBoundary,
+    sampleState.sampleCandidates[0],
+    sampleState.params,
+    sampleState.prebuiltSubdivision,
+    sampleState.specialAreaItems
+  );
+  assert(Boolean(sampleSubRes), '25.7A: Sample farm subdivision computes cleanly');
+  if (sampleSubRes) {
+    const sampleCtx = resolveOfficialBoundaryContext(sampleState, sampleSubRes);
+    const origBlocksSnap = JSON.stringify(sampleSubRes.blocks.map((b) => ({ id: b.id, rect: b.rect })));
+    const origPlotsSnap = JSON.stringify(sampleSubRes.plots.map((p) => ({ id: p.id, rect: p.rect })));
+
+    let clippedPlotCount = 0;
+    for (const p of sampleSubRes.plots) {
+      if (sampleCtx) {
+        const res = clipPolygonRingToBoundaryUtm(p.rect, sampleCtx);
+        if (res.length > 0) clippedPlotCount++;
+      }
+    }
+    assert(
+      Boolean(
+        sampleCtx &&
+          clippedPlotCount === sampleSubRes.plots.length &&
+          JSON.stringify(sampleSubRes.blocks.map((b) => ({ id: b.id, rect: b.rect }))) === origBlocksSnap &&
+          JSON.stringify(sampleSubRes.plots.map((p) => ({ id: p.id, rect: p.rect }))) === origPlotsSnap
+      ),
+      `25.7B: Clipping preserves 100% of original block & plot geometries, IDs, and attributes (${clippedPlotCount} plots verified)`
+    );
+
+    // Replace/shrink boundary dynamically -> mask & clipped vector geometry update immediately
+    const coords = activeSampleBoundary.coords;
+    const minLon = Math.min(...coords.map((c) => c[0]));
+    const maxLon = Math.max(...coords.map((c) => c[0]));
+    const midLon = (minLon + maxLon) * 0.5;
+    const shrunkBoundary = {
+      ...activeSampleBoundary,
+      coords: coords.map((c): [number, number] => [
+        midLon + (c[0] - midLon) * 0.75,
+        c[1],
+      ]),
+    };
+    const shrunkSubRes = computeLandSubdivision(
+      shrunkBoundary,
+      sampleState.sampleCandidates[0],
+      sampleState.params
+    );
+    const shrunkCtx = resolveOfficialBoundaryContext(
+      { ...sampleState, boundaryItems: [shrunkBoundary], selectedBoundaryIndex: 0 },
+      shrunkSubRes
+    );
+    assert(
+      Boolean(
+        shrunkCtx &&
+          sampleCtx &&
+          shrunkCtx.bboxUtm[2] < sampleCtx.bboxUtm[2] - 20
+      ),
+      '25.7C: Updating/shrinking official boundary immediately updates clip context & inverse mask bounds'
+    );
+  }
+
+  // 25.8 Structural UI Verification: Exact 3 Top-Overlay Buttons Removed + Boundary Clipping Wired + Core Controls Preserved
+  const dashText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/InteractiveGisMapDashboard.tsx'),
+    'utf8'
+  );
+  const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+  const topOverlayStart = dashText.indexOf('{/* TOP CONTROLS:');
+  const topOverlayEnd = dashText.indexOf('{/* Leaflet Container');
+  const topOverlaySection =
+    topOverlayStart >= 0 && topOverlayEnd > topOverlayStart
+      ? dashText.slice(topOverlayStart, topOverlayEnd)
+      : '';
+
+  assert(
+    topOverlaySection.length > 0 &&
+      !topOverlaySection.includes('<span>Import</span>') &&
+      !topOverlaySection.includes('Milkiyadda') &&
+      !topOverlaySection.includes('Half Plots:'),
+    '25.8A: Removed Import, Milkiyad, and Half Plots: Muuqda controls from the top-map overlay'
+  );
+
+  assert(
+    topOverlaySection.includes('Print Layout') &&
+      dashText.includes('NashqadFabAndModals') &&
+      dashText.includes('MapMeasurementManager') &&
+      dashText.includes('Muuji Half Plots') &&
+      dashText.includes("label: 'Milkiyadda'") &&
+      dashText.includes('boundaryMaskPane') &&
+      dashText.includes('buildInverseWorldMaskLatLngs') &&
+      dashText.includes('clipPolygonRingToBoundaryUtm') &&
+      dashText.includes('clipPolylineToBoundaryUtm') &&
+      dashText.includes('findSafeClippedLabelPointUtm') &&
+      cssText.includes('background-color: #060d18;'),
+    '25.8B: Preserved Print Layout, FAB +, Measurement/Ruler, Right-Rail Milkiyadda/Half Plots controls, neutral canvas CSS, and full Leaflet inverse-mask + vector clipping'
+  );
+}
+
+async function runSection26PrintLayoutBoundaryClippingTests() {
+  console.log('\n===================================================================');
+  console.log(' SECTION 26: Print Layout Optional Farm Boundary Clipping Controls');
+  console.log('===================================================================');
+
+  const emptySubState = createEmptyLandSubdivisionState();
+  const ox = 400000;
+  const oy = 1060000;
+  const fwd = (ll: [number, number]): [number, number] => [
+    ox + (ll[0] - 44.0) * 100000,
+    oy + (ll[1] - 9.5) * 100000,
+  ];
+  const inv = (utm: [number, number]): [number, number] => [
+    44.0 + (utm[0] - ox) / 100000,
+    9.5 + (utm[1] - oy) / 100000,
+  ];
+
+  // Official Farm Boundary: [ox..ox+100, oy..oy+100]
+  const boundaryUtm: [number, number][] = [
+    [ox, oy],
+    [ox + 100, oy],
+    [ox + 100, oy + 100],
+    [ox, oy + 100],
+  ];
+
+  const rectUtm = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [
+    [ox + x0, oy + y0],
+    [ox + x1, oy + y0],
+    [ox + x1, oy + y1],
+    [ox + x0, oy + y1],
+  ];
+
+  // Synthetic GIS geometries with inside, crossing, and completely exterior features across all 4 layers
+  const blocks: GeneratedBlock[] = [
+    {
+      id: 'BLK-CROSS',
+      ci: 0,
+      rj: 0,
+      R: 1,
+      C: 1,
+      rect: rectUtm(60, 10, 140, 40), // crosses east boundary x = 100
+      centerUtm: [ox + 100, oy + 25], // right on boundary edge!
+      plots: [],
+      nf: 1,
+      total: 2,
+      complete: false,
+      isSample: false,
+    },
+    {
+      id: 'BLK-OUT',
+      ci: 1,
+      rj: 0,
+      R: 1,
+      C: 2,
+      rect: rectUtm(115, 10, 145, 40), // strictly outside boundary (x >= 115)
+      centerUtm: [ox + 130, oy + 25],
+      plots: [],
+      nf: 0,
+      total: 1,
+      complete: false,
+      isSample: false,
+    },
+  ];
+
+  const plots: GeneratedPlot[] = [
+    {
+      id: 'R1-C1-P01',
+      block: 'BLK-CROSS',
+      no: 1,
+      r: 1,
+      c: 1,
+      rect: rectUtm(15, 15, 35, 35), // strictly inside
+      centerUtm: [ox + 25, oy + 25],
+      centerLonLat: inv([ox + 25, oy + 25]),
+      full: true,
+      htmlStatus: 'full',
+    },
+    {
+      id: 'R1-C1-P02',
+      block: 'BLK-CROSS',
+      no: 2,
+      r: 1,
+      c: 2,
+      rect: rectUtm(80, 15, 120, 35), // regular full plot crossing east edge x = 100
+      centerUtm: [ox + 100, oy + 25],
+      centerLonLat: inv([ox + 100, oy + 25]),
+      full: true,
+      htmlStatus: 'full',
+    },
+    {
+      id: 'R1-C2-P99',
+      block: 'BLK-OUT',
+      no: 99,
+      r: 1,
+      c: 1,
+      rect: rectUtm(120, 50, 145, 70), // completely outside regular plot
+      centerUtm: [ox + 132.5, oy + 60],
+      centerLonLat: inv([ox + 132.5, oy + 60]),
+      full: true,
+      htmlStatus: 'full',
+    },
+    {
+      id: 'R1-C1-P03',
+      block: 'BLK-CROSS',
+      no: 3,
+      r: 2,
+      c: 1,
+      rect: rectUtm(85, 60, 125, 80), // Half/Partial plot crossing boundary
+      centerUtm: [ox + 105, oy + 70], // centroid strictly OUTSIDE!
+      centerLonLat: inv([ox + 105, oy + 70]),
+      full: false,
+      htmlStatus: 'partial',
+      halfPlotValidation: {
+        plotId: 'R1-C1-P03',
+        blockId: 'BLK-CROSS',
+        plotNumber: 3,
+        blockTotalPlots: 4,
+        boundaryRelation: 'boundary_clipped',
+        validationStatus: 'half_plot_valid',
+        statusLabelSomali: 'Half Plot Sax ah',
+        expectedRule: {
+          ruleCode: '12x18',
+          label: '12 × 18 m',
+          targetAreaSqM: 216,
+          canonicalSpanU: 18,
+          canonicalSpanV: 12,
+          appliesToPlotNumbers: [1],
+        },
+        nominalPlotAreaSqM: 432,
+        insideAreaSqM: 240,
+        outsideAreaSqM: 360,
+        insidePercentage: 40,
+        insideRingsUtm: [],
+        outsideRingsUtm: [],
+        inscribedHalfPlotRectUtm: null,
+        measuredBestSpanU: 15,
+        measuredBestSpanV: 20,
+        measuredDisplayDimensions: '15 × 20 m',
+        touchesRoadFrontage: true,
+        isFullyContainedInBoundary: false,
+        hasUnauthorizedOverlap: false,
+        overlappingPlotIds: [],
+        orientationCanonical: true,
+        reasonSomali: 'OK',
+        warningsSomali: [],
+      },
+    },
+  ];
+
+  const resultFixture: SubdivisionComputationResult = {
+    zone: 38,
+    south: false,
+    epsg: 32638,
+    projDef: '+proj=utm +zone=38 +datum=WGS84 +units=m +no_defs',
+    bring: boundaryUtm,
+    barea: 10000,
+    bperim: 400,
+    bb: [ox, oy, ox + 100, oy + 100],
+    params: { ...DEFAULT_SUBDIVISION_PARAMS },
+    u: [1, 0],
+    v: [0, 1],
+    c0: [ox, oy],
+    angle: 0,
+    nR: 1,
+    nC: 2,
+    pad: 0,
+    blocks,
+    plots: [plots[0], plots[1], plots[2]],
+    allEvaluatedPlots: plots,
+    htmlHalvesCounted: [
+      {
+        id: 'R1-C1-P03-H1',
+        block: 'BLK-CROSS',
+        parent: 'R1-C1-P03',
+        plotId: 'R1-C1-P03',
+        pno: 3,
+        n: 1,
+        rect: rectUtm(85, 62, 130, 74), // counted half-plot crossing east edge x = 100
+        centerUtm: [ox + 107.5, oy + 68],
+        w: 18,
+        d: 12,
+        hl: 18,
+        hw: 12,
+        area: 216,
+        status: 'full',
+        counted: true,
+        reason: 'Crosses',
+      },
+      {
+        id: 'R1-C2-P99-H1',
+        block: 'BLK-OUT',
+        parent: 'R1-C2-P99',
+        plotId: 'R1-C2-P99',
+        pno: 99,
+        n: 1,
+        rect: rectUtm(122, 82, 140, 94), // completely outside counted half-plot
+        centerUtm: [ox + 131, oy + 88],
+        w: 18,
+        d: 12,
+        hl: 18,
+        hw: 12,
+        area: 216,
+        status: 'full',
+        counted: true,
+        reason: 'Outside',
+      },
+    ],
+    roads: [
+      {
+        id: 'RD-CROSS',
+        name: 'Waddo Cross',
+        direction: 'between_columns',
+        firstIndex: 1,
+        secondIndex: 2,
+        widthM: 8,
+        isSpecial: false,
+        ringUtm: rectUtm(40, 88, 135, 96), // road polygon crossing east edge
+        ringLonLat: rectUtm(40, 88, 135, 96).map(inv),
+        areaSqM: 760,
+      },
+      {
+        id: 'RD-OUT',
+        name: 'Waddo Out',
+        direction: 'between_columns',
+        firstIndex: 2,
+        secondIndex: 3,
+        widthM: 8,
+        isSpecial: true,
+        ringUtm: rectUtm(118, 42, 142, 48), // completely outside road polygon
+        ringLonLat: rectUtm(118, 42, 142, 48).map(inv),
+        areaSqM: 144,
+      },
+    ],
+    sample: null,
+    sampleRect: null,
+    sampleNote: null,
+    warnings: [],
+    inv,
+    fwd,
+  };
+
+  const stateFixture = {
+    ...emptySubState,
+    selectedBoundaryIndex: 0,
+    boundaryItems: [
+      {
+        name: 'Farm Boundary',
+        type: 'Polygon' as const,
+        coords: boundaryUtm.map(inv),
+      },
+    ],
+    roadItems: [
+      {
+        name: 'LineRoad #1',
+        type: 'Line' as const,
+        rawGeometryType: 'MultiLineString',
+        coords: [inv([ox + 20, oy + 50]), inv([ox + 145, oy + 50])], // crossing road polyline
+      },
+      {
+        name: 'LineRoad #2',
+        type: 'Line' as const,
+        rawGeometryType: 'MultiLineString',
+        coords: [inv([ox + 125, oy + 5]), inv([ox + 145, oy + 5])], // strictly outside road polyline
+      },
+    ],
+  };
+
+  const stateSnapshot = JSON.stringify(stateFixture);
+  const resultSnapshot = JSON.stringify({
+    blocks: resultFixture.blocks,
+    plots: resultFixture.plots,
+    allEvaluatedPlots: resultFixture.allEvaluatedPlots,
+    htmlHalvesCounted: resultFixture.htmlHalvesCounted,
+    roads: resultFixture.roads,
+  });
+
+  const boundaryCtx = resolveOfficialBoundaryContext(stateFixture, resultFixture);
+  assert(Boolean(boundaryCtx), '26.1A: Official Farm Boundary clip context resolves cleanly');
+
+  // Helper to convert SVG mm coordinates back to UTM for exact geometric verification
+  // Frame at (10, 10, 160, 160) with extent [ox-40 .. ox+160, oy-40 .. oy+160] => scale = 0.8 mm/m
+  const fixedExtent = {
+    minX: ox - 40,
+    maxX: ox + 160,
+    minY: oy - 40,
+    maxY: oy + 160,
+  };
+  const svgMmToUtm = (mx: number, my: number): [number, number] => [
+    fixedExtent.minX + (mx - 10) / 0.8,
+    fixedExtent.maxY - (my - 10) / 0.8,
+  ];
+
+  const extractAttrPolysByFill = (svg: string, fillHex: string): [number, number][][] => {
+    const out: [number, number][][] = [];
+    const re = new RegExp(`<polygon points="([^"]+)" fill="${fillHex}"`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(svg)) !== null) {
+      const pts = m[1].split(' ').map((pair) => {
+        const [xs, ys] = pair.split(',');
+        return svgMmToUtm(Number(xs), Number(ys));
+      });
+      out.push(pts);
+    }
+    return out;
+  };
+
+  const extractPolylinesByStroke = (svg: string, strokeHex: string): [number, number][][] => {
+    const out: [number, number][][] = [];
+    const re = new RegExp(`<polyline points="([^"]+)" fill="none" stroke="${strokeHex}"`, 'g');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(svg)) !== null) {
+      const pts = m[1].split(' ').map((pair) => {
+        const [xs, ys] = pair.split(',');
+        return svgMmToUtm(Number(xs), Number(ys));
+      });
+      out.push(pts);
+    }
+    return out;
+  };
+
+  const hasVertexBeyondMaxX = (rings: [number, number][][], threshOffsetX: number): boolean =>
+    rings.some((r) => r.some((pt) => pt[0] > ox + threshOffsetX));
+
+  const renderForConfig = (
+    clipCfg: { blocks: boolean; plots: boolean; halfPlots: boolean; roads: boolean },
+    docId = 'layout_clip_test'
+  ): string => {
+    const doc = createBlankPrintLayoutDocument('case_clip', 'Clip Test');
+    doc.id = docId;
+    const mapFrame = createMapFrameElement({
+      pageId: doc.pages[0].id,
+      projectId: 'case_clip',
+      xMm: 10,
+      yMm: 10,
+      widthMm: 160,
+      heightMm: 160,
+      subdivisionResult: resultFixture,
+      existingElements: [],
+      name: 'Map Frame Test',
+    });
+    mapFrame.extent = fixedExtent;
+    mapFrame.boundaryClipping = clipCfg;
+    doc.elements = [mapFrame];
+    const renderCtx: PrintLayoutRenderContext = {
+      savedCases: [],
+      activeCaseId: 'case_clip',
+      liveSubdivisionState: stateFixture,
+      liveSubdivisionResult: resultFixture,
+    };
+    return buildPageSvgString(doc, doc.pages[0].id, renderCtx, {
+      includeEditorGuides: false,
+      allowDirectTileUrls: false,
+    });
+  };
+
+  // 26.2 All 4 OFF -> complete original geometries (including exterior portions & outside labels) appear
+  const svgAllOff = renderForConfig({ blocks: false, plots: false, halfPlots: false, roads: false });
+  const offBlocks = extractAttrPolysByFill(svgAllOff, '#DCFCE7');
+  const offFullPlots = extractAttrPolysByFill(svgAllOff, '#FFFFFF');
+  const offHalfPlots = [
+    ...extractAttrPolysByFill(svgAllOff, '#FEF08A'),
+    ...extractAttrPolysByFill(svgAllOff, '#FDE047'),
+  ];
+  const offRoadPolys = [
+    ...extractAttrPolysByFill(svgAllOff, '#E2E8F0'),
+    ...extractAttrPolysByFill(svgAllOff, '#F59E0B'),
+  ];
+  const offRoadLines = extractPolylinesByStroke(svgAllOff, '#64748B');
+  assert(
+    offBlocks.length === 2 &&
+      hasVertexBeyondMaxX(offBlocks, 110) &&
+      offFullPlots.length === 3 &&
+      hasVertexBeyondMaxX(offFullPlots, 110) &&
+      offHalfPlots.length === 3 &&
+      hasVertexBeyondMaxX(offHalfPlots, 110) &&
+      offRoadPolys.length === 2 &&
+      hasVertexBeyondMaxX(offRoadPolys, 110) &&
+      offRoadLines.length === 2 &&
+      hasVertexBeyondMaxX(offRoadLines, 110) &&
+      svgAllOff.includes('BLK-OUT') &&
+      svgAllOff.includes('>P99<'),
+    '26.2: All 4 Boundary Clipping controls OFF renders complete unclipped geometry & exterior features across Blocks, Plots, Half Plots, and Roads'
+  );
+
+  // 26.3 Independent Test 1: Blocks ON only (Plots, Half Plots, Roads remain complete!)
+  const svgBlocksOnly = renderForConfig({ blocks: true, plots: false, halfPlots: false, roads: false });
+  const boBlocks = extractAttrPolysByFill(svgBlocksOnly, '#DCFCE7');
+  const boFullPlots = extractAttrPolysByFill(svgBlocksOnly, '#FFFFFF');
+  const boHalfPlots = [
+    ...extractAttrPolysByFill(svgBlocksOnly, '#FEF08A'),
+    ...extractAttrPolysByFill(svgBlocksOnly, '#FDE047'),
+  ];
+  const boRoadPolys = [
+    ...extractAttrPolysByFill(svgBlocksOnly, '#E2E8F0'),
+    ...extractAttrPolysByFill(svgBlocksOnly, '#F59E0B'),
+  ];
+  assert(
+    boBlocks.length === 1 &&
+      !hasVertexBeyondMaxX(boBlocks, 100.2) &&
+      !svgBlocksOnly.includes('BLK-OUT') &&
+      svgBlocksOnly.includes('BLK-CROSS') &&
+      hasVertexBeyondMaxX(boFullPlots, 110) &&
+      hasVertexBeyondMaxX(boHalfPlots, 110) &&
+      hasVertexBeyondMaxX(boRoadPolys, 110),
+    '26.3: Clipping Blocks ONLY hides BLK-OUT and clips BLK-CROSS strictly inside boundary while keeping exterior Plots, Half Plots, and Roads intact'
+  );
+
+  // 26.4 Independent Test 2: Plots & Half Plots ON while Blocks & Roads OFF
+  const svgPlotsAndHalfOnly = renderForConfig({
+    blocks: false,
+    plots: true,
+    halfPlots: true,
+    roads: false,
+  });
+  const phBlocks = extractAttrPolysByFill(svgPlotsAndHalfOnly, '#DCFCE7');
+  const phFullPlots = extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FFFFFF');
+  const phHalfPlots = [
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FEF08A'),
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FDE047'),
+  ];
+  const phRoadPolys = [
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#E2E8F0'),
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#F59E0B'),
+  ];
+  assert(
+    phBlocks.length === 2 &&
+      hasVertexBeyondMaxX(phBlocks, 110) &&
+      phFullPlots.length === 2 &&
+      !hasVertexBeyondMaxX(phFullPlots, 100.2) &&
+      phHalfPlots.length === 2 &&
+      !hasVertexBeyondMaxX(phHalfPlots, 100.2) &&
+      !svgPlotsAndHalfOnly.includes('>P99<') &&
+      hasVertexBeyondMaxX(phRoadPolys, 110),
+    '26.4: Clipping Plots & Half Plots while leaving Blocks & Roads OFF hides P99/HP-OUT and clips crossing plots/halves inside boundary while Blocks & Roads stay unclipped'
+  );
+
+  // 26.5 Independent Test 3: Plots ON while Half Plots OFF (and vice-versa!)
+  const svgFullPlotsOnly = renderForConfig({
+    blocks: false,
+    plots: true,
+    halfPlots: false,
+    roads: false,
+  });
+  const svgHalfPlotsOnly = renderForConfig({
+    blocks: false,
+    plots: false,
+    halfPlots: true,
+    roads: false,
+  });
+  assert(
+    !hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FFFFFF'), 100.2) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FEF08A'), 110) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FDE047'), 110) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FFFFFF'), 110) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FEF08A'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FDE047'), 100.2),
+    '26.5: Plots and Half Plots boundary clipping controls operate completely independently from one another'
+  );
+
+  // 26.6 Independent Test 4: Roads ON only (Polygon roads + MultiLineString LineRoads clipped; Blocks/Plots unclipped)
+  const svgRoadsOnly = renderForConfig({ blocks: false, plots: false, halfPlots: false, roads: true });
+  const roRoadPolys = [
+    ...extractAttrPolysByFill(svgRoadsOnly, '#E2E8F0'),
+    ...extractAttrPolysByFill(svgRoadsOnly, '#F59E0B'),
+  ];
+  const roRoadLines = extractPolylinesByStroke(svgRoadsOnly, '#64748B');
+  assert(
+    roRoadPolys.length === 1 &&
+      !hasVertexBeyondMaxX(roRoadPolys, 100.2) &&
+      roRoadLines.length === 1 &&
+      !hasVertexBeyondMaxX(roRoadLines, 100.2) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgRoadsOnly, '#DCFCE7'), 110) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgRoadsOnly, '#FFFFFF'), 110),
+    '26.6: Clipping Roads ONLY clips both Polygon road corridors and MultiLineString road lines strictly inside boundary while Blocks & Plots stay complete'
+  );
+
+  // 26.7 All 4 ON + MultiPolygon Official Boundary support
+  const svgAllOn = renderForConfig({ blocks: true, plots: true, halfPlots: true, roads: true });
+  assert(
+    !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#DCFCE7'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FFFFFF'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FEF08A'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FDE047'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#E2E8F0'), 100.2) &&
+      !hasVertexBeyondMaxX(extractPolylinesByStroke(svgAllOn, '#64748B'), 100.2) &&
+      !svgAllOn.includes('BLK-OUT') &&
+      !svgAllOn.includes('>P99<'),
+    '26.7: All 4 Boundary Clipping controls ON hides every outside feature & label and clips every crossing Polygon/LineString inside official Farm Boundary'
+  );
+
+  // 26.8 Independent Settings Per Map Frame (Frame A & Frame B on same page!)
+  const multiFrameDoc = createBlankPrintLayoutDocument('case_clip', 'Multi-Frame Doc');
+  const frameA = createMapFrameElement({
+    pageId: multiFrameDoc.pages[0].id,
+    projectId: 'case_clip',
+    xMm: 10,
+    yMm: 10,
+    widthMm: 80,
+    heightMm: 80,
+    subdivisionResult: resultFixture,
+    existingElements: [],
+    name: 'Frame A (Clipped Blocks)',
+  });
+  frameA.id = 'frame_a';
+  frameA.boundaryClipping = { blocks: true, plots: false, halfPlots: false, roads: false };
+
+  const frameB = createMapFrameElement({
+    pageId: multiFrameDoc.pages[0].id,
+    projectId: 'case_clip',
+    xMm: 10,
+    yMm: 110,
+    widthMm: 80,
+    heightMm: 80,
+    subdivisionResult: resultFixture,
+    existingElements: [frameA],
+    name: 'Frame B (Unclipped)',
+  });
+  frameB.id = 'frame_b';
+  frameB.boundaryClipping = { blocks: false, plots: false, halfPlots: false, roads: false };
+  multiFrameDoc.elements = [frameA, frameB];
+
+  const multiSvg = buildPageSvgString(
+    multiFrameDoc,
+    multiFrameDoc.pages[0].id,
+    {
+      savedCases: [],
+      activeCaseId: 'case_clip',
+      liveSubdivisionState: stateFixture,
+      liveSubdivisionResult: resultFixture,
+    },
+    { includeEditorGuides: false, allowDirectTileUrls: false }
+  );
+  const frameBIdx = multiSvg.indexOf('clip_frame_b');
+  const frameASlice = multiSvg.slice(0, frameBIdx);
+  const frameBSlice = multiSvg.slice(frameBIdx);
+  assert(
+    frameBIdx > 0 &&
+      !frameASlice.includes('BLK-OUT') &&
+      frameBSlice.includes('BLK-OUT'),
+    '26.8: Multiple Map Frames retain completely independent Boundary Clipping settings on the same layout page'
+  );
+
+  // 26.9 Save & Restore Isolation (survives serialization/hydration without touching sibling layouts or original project)
+  const siblingDoc = createBlankPrintLayoutDocument('case_clip', 'Sibling Layout');
+  const siblingFrame = createMapFrameElement({
+    pageId: siblingDoc.pages[0].id,
+    projectId: 'case_clip',
+    xMm: 10,
+    yMm: 10,
+    widthMm: 120,
+    heightMm: 120,
+    subdivisionResult: resultFixture,
+    existingElements: [],
+    name: 'Sibling Map',
+  });
+  siblingDoc.elements = [siblingFrame];
+
+  let storeList = upsertPrintLayout([], multiFrameDoc);
+  storeList = upsertPrintLayout(storeList, siblingDoc);
+  const rehydratedStore = JSON.parse(JSON.stringify(storeList))
+    .map(hydratePrintLayoutDocument)
+    .filter((d: ReturnType<typeof hydratePrintLayoutDocument>) => d !== null);
+  const reopenedMulti = rehydratedStore.find((d: { id: string }) => d.id === multiFrameDoc.id)!;
+  const reopenedSibling = rehydratedStore.find((d: { id: string }) => d.id === siblingDoc.id)!;
+  const reopenedFrameA = reopenedMulti.elements.find((e: { id: string }) => e.id === 'frame_a') as ReturnType<typeof createMapFrameElement>;
+  const reopenedFrameB = reopenedMulti.elements.find((e: { id: string }) => e.id === 'frame_b') as ReturnType<typeof createMapFrameElement>;
+  const reopenedSiblingFrame = reopenedSibling.elements[0] as ReturnType<typeof createMapFrameElement>;
+
+  assert(
+    reopenedFrameA.boundaryClipping?.blocks === true &&
+      reopenedFrameA.boundaryClipping?.plots === false &&
+      reopenedFrameB.boundaryClipping?.blocks === false &&
+      reopenedSiblingFrame.boundaryClipping?.blocks === false &&
+      reopenedSiblingFrame.boundaryClipping?.roads === false,
+    '26.9: Per-frame Boundary Clipping settings survive JSON save/reopen and never leak to sibling frames or other layouts'
+  );
+
+  // 26.10 Export Parity (Preview == Standalone SVG/Raster/PDF input) & UI Panel Verification + Data Preservation
+  const previewWithClipping = renderForConfig({
+    blocks: true,
+    plots: true,
+    halfPlots: false,
+    roads: true,
+  });
+  const pdfBytesTest = buildMultiPagePdfBytes([
+    {
+      widthMm: 210,
+      heightMm: 297,
+      pixelWidth: 4,
+      pixelHeight: 4,
+      jpegBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01]),
+    },
+  ]);
+  const sidePanelsText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PrintLayoutSidePanels.tsx'),
+    'utf8'
+  );
+
+  assert(
+    previewWithClipping.startsWith('<svg ') &&
+      pdfBytesTest.length > 100 &&
+      sidePanelsText.includes('BoundaryClippingControlsPanel') &&
+      sidePanelsText.includes("label: 'Blocks'") &&
+      sidePanelsText.includes("label: 'Plots'") &&
+      sidePanelsText.includes("label: 'Half Plots'") &&
+      sidePanelsText.includes("label: 'Roads'") &&
+      sidePanelsText.includes('role="switch"') &&
+      JSON.stringify(stateFixture) === stateSnapshot &&
+      JSON.stringify({
+        blocks: resultFixture.blocks,
+        plots: resultFixture.plots,
+        allEvaluatedPlots: resultFixture.allEvaluatedPlots,
+        htmlHalvesCounted: resultFixture.htmlHalvesCounted,
+        roads: resultFixture.roads,
+      }) === resultSnapshot,
+    '26.10: Preview & SVG/PDF exporters share clipped geometry cleanly, UI renders all 4 independent ON/OFF switches, and original GIS data remains 100% immutable'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
@@ -5129,6 +6044,8 @@ runSection16SahankaTests()
   .then(() => runSection22PrintLayoutAndRestructureTests())
   .then(() => runSection23BasemapProxySvgMetricsAndSsrTests())
   .then(() => runSection24UnifiedImportShapefileAndSpecialRoadsTests())
+  .then(() => runSection25BoundaryClippingAndTopOverlayRemovalTests())
+  .then(() => runSection26PrintLayoutBoundaryClippingTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);

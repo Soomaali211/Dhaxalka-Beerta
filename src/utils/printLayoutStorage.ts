@@ -4,6 +4,7 @@ import {
   LayoutElement,
   LegendElement,
   LegendEntryConfig,
+  MapFrameBoundaryClippingConfig,
   MapFrameElement,
   MapFrameExtent,
   MapFrameLayerConfig,
@@ -430,6 +431,26 @@ function nextZIndex(elements: LayoutElement[], pageId: string): number {
   return Math.max(...onPage.map((e) => e.zIndex || 1)) + 1;
 }
 
+export function createDefaultMapBoundaryClipping(): MapFrameBoundaryClippingConfig {
+  return {
+    blocks: false,
+    plots: false,
+    halfPlots: false,
+    roads: false,
+  };
+}
+
+export function normalizeMapBoundaryClipping(
+  raw?: Partial<MapFrameBoundaryClippingConfig> | null
+): MapFrameBoundaryClippingConfig {
+  return {
+    blocks: Boolean(raw?.blocks),
+    plots: Boolean(raw?.plots),
+    halfPlots: Boolean(raw?.halfPlots),
+    roads: Boolean(raw?.roads),
+  };
+}
+
 export function createMapFrameElement(params: {
   pageId: string;
   projectId: string;
@@ -481,6 +502,7 @@ export function createMapFrameElement(params: {
     coordFormat: 'utm',
     gridIntervalM: 100,
     showMapGrid: false,
+    boundaryClipping: createDefaultMapBoundaryClipping(),
   };
 }
 
@@ -834,7 +856,18 @@ export function hydratePrintLayoutDocument(raw: unknown): PrintLayoutDocument | 
       },
     },
     pages,
-    elements: Array.isArray(obj.elements) ? (obj.elements as LayoutElement[]) : [],
+    elements: Array.isArray(obj.elements)
+      ? (obj.elements as LayoutElement[]).map((el) =>
+          el && el.type === 'map'
+            ? {
+                ...el,
+                boundaryClipping: normalizeMapBoundaryClipping(
+                  (el as MapFrameElement).boundaryClipping
+                ),
+              }
+            : el
+        )
+      : [],
   };
 }
 

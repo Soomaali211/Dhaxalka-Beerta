@@ -771,7 +771,7 @@ export function classifyFarmGeoJsonSources(
     ).trim();
 
     if (!blockId && rawPidCandidate) {
-      const m = /^(R\d+[-_]C\d+|DG\??\d*)[-_]P?\d+$/i.exec(rawPidCandidate);
+      const m = /^(C\d+[-_]R\d+|R\d+[-_]C\d+|DG\??\d*)[-_]P?\d+$/i.exec(rawPidCandidate);
       if (m) blockId = m[1].replace('_', '-').toUpperCase();
     }
 

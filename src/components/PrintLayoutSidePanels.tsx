@@ -14,6 +14,7 @@ import {
   Lock,
   Plus,
   Save,
+  Scissors,
   Trash2,
   Unlock,
   X,
@@ -25,6 +26,7 @@ import {
   LayoutBasemapType,
   LayoutElement,
   LegendElement,
+  MapFrameBoundaryClippingConfig,
   MapFrameElement,
   MetadataElement,
   NorthArrowElement,
@@ -47,6 +49,7 @@ import {
 import {
   getPageDimensionsMm,
   mmToUnit,
+  normalizeMapBoundaryClipping,
   syncLegendEntriesWithMap,
   unitToMm,
 } from '../utils/printLayoutStorage';
@@ -74,6 +77,7 @@ interface LeftDrawerContentProps {
   activeMapFrame: MapFrameElement | null;
   savedCases: SavedInheritanceCase[];
   onClose: () => void;
+  onSelectElement?: (id: string) => void;
   onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
   onInsertLegend: () => void;
   onInsertNorthArrow: () => void;
@@ -85,6 +89,122 @@ interface LeftDrawerContentProps {
   onResetMapExtent: (mapId: string) => void;
   onStartAddMapTool: () => void;
 }
+
+const BOUNDARY_CLIP_ITEMS: {
+  key: keyof MapFrameBoundaryClippingConfig;
+  label: string;
+  desc: string;
+}[] = [
+  { key: 'blocks', label: 'Blocks', desc: 'Qari qaybaha Blocks-ka ee ka baxsan xuduudka' },
+  { key: 'plots', label: 'Plots', desc: 'Qari qaybaha Plots-ka buuxa ee ka baxsan xuduudka' },
+  { key: 'halfPlots', label: 'Half Plots', desc: 'Qari qaybaha Half Plots-ka ee ka baxsan xuduudka' },
+  { key: 'roads', label: 'Roads', desc: 'Qari qaybaha waddooyinka ee ka baxsan xuduudka' },
+];
+
+const BoundaryClippingControlsPanel: React.FC<{
+  mapFrame: MapFrameElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ mapFrame, onUpdateElement }) => {
+  const clipCfg = normalizeMapBoundaryClipping(mapFrame.boundaryClipping);
+
+  const toggleKey = (key: keyof MapFrameBoundaryClippingConfig) => {
+    onUpdateElement(mapFrame.id, (cur) => {
+      if (cur.type !== 'map') return cur;
+      const prev = normalizeMapBoundaryClipping(cur.boundaryClipping);
+      return {
+        ...cur,
+        boundaryClipping: {
+          ...prev,
+          [key]: !prev[key],
+        },
+      };
+    });
+  };
+
+  const setAll = (val: boolean) => {
+    onUpdateElement(mapFrame.id, (cur) =>
+      cur.type === 'map'
+        ? {
+            ...cur,
+            boundaryClipping: {
+              blocks: val,
+              plots: val,
+              halfPlots: val,
+              roads: val,
+            },
+          }
+        : cur
+    );
+  };
+
+  return (
+    <div
+      data-testid="boundary-clipping-panel"
+      className="rounded-xl bg-[#060d18] border border-[#223250] p-2.5 space-y-2.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Scissors className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+          <div className="min-w-0">
+            <div className="font-extrabold text-[#e8eef7] leading-tight">
+              Boundary Clipping
+            </div>
+            <div className="text-[10px] text-[#94a3b8] truncate">
+              Goynta Xuduudka Beerta · {mapFrame.name}
+            </div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAll(true)}
+            className="px-1.5 py-0.5 rounded bg-[#111b2e] hover:bg-[#162238] border border-[#223250] text-[10px] font-bold text-[#22c55e] cursor-pointer"
+          >
+            All ON
+          </button>
+          <button
+            type="button"
+            onClick={() => setAll(false)}
+            className="px-1.5 py-0.5 rounded bg-[#111b2e] hover:bg-[#162238] border border-[#223250] text-[10px] font-bold text-[#94a3b8] cursor-pointer"
+          >
+            All OFF
+          </button>
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        {BOUNDARY_CLIP_ITEMS.map((item) => {
+          const isOn = clipCfg[item.key];
+          return (
+            <div
+              key={item.key}
+              className="flex items-center justify-between gap-2 rounded-lg bg-[#0d1627] border border-[#1e2d48] px-2.5 py-1.5"
+            >
+              <div className="min-w-0">
+                <div className="font-bold text-xs text-[#e8eef7]">{item.label}</div>
+                <div className="text-[10px] text-[#94a3b8] leading-snug">{item.desc}</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isOn}
+                aria-label={`Boundary Clipping ${item.label}`}
+                onClick={() => toggleKey(item.key)}
+                className={`min-w-[46px] h-6 px-1.5 rounded-full text-[10px] font-extrabold transition-colors shrink-0 flex items-center justify-center cursor-pointer ${
+                  isOn
+                    ? 'bg-[#22c55e] text-[#060d18]'
+                    : 'bg-[#1a263e] text-[#94a3b8] border border-[#2d3f63]'
+                }`}
+              >
+                {isOn ? 'ON' : 'OFF'}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 const STAT_OPTIONS: { key: GisStatKey; label: string }[] = [
   { key: 'total_blocks', label: 'Tirada Blocks' },
@@ -107,6 +227,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
   activeMapFrame,
   savedCases,
   onClose,
+  onSelectElement,
   onUpdateElement,
   onInsertLegend,
   onInsertNorthArrow,
@@ -119,6 +240,9 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
   onStartAddMapTool,
 }) => {
   const pageElements = doc.elements.filter((el) => el.pageId === activePageId);
+  const pageMapFrames = pageElements.filter(
+    (el): el is MapFrameElement => el.type === 'map'
+  );
   const selectedLegend =
     (selectedElement?.type === 'legend'
       ? (selectedElement as LegendElement)
@@ -189,6 +313,30 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
             {noMapNotice}
             {activeMapFrame && (
               <>
+                {pageMapFrames.length > 1 && (
+                  <div className="space-y-1.5 pb-1 border-b border-[#223250]">
+                    <label className="block font-bold text-[#a9b8d0]">
+                      Sanduuqa Khariidadda (Active Map Frame)
+                    </label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {pageMapFrames.map((mf) => (
+                        <button
+                          key={mf.id}
+                          type="button"
+                          onClick={() => onSelectElement?.(mf.id)}
+                          className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                            mf.id === activeMapFrame.id
+                              ? 'bg-[#22c55e] text-[#060d18]'
+                              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0] hover:border-[#22c55e]'
+                          }`}
+                        >
+                          {mf.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <label className="block font-bold text-[#a9b8d0]">
                     Khariidadda la xidhiidha (Project)
@@ -455,6 +603,13 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                         )}
                       </div>
                     ))}
+                </div>
+
+                <div className="pt-1 border-t border-[#223250]">
+                  <BoundaryClippingControlsPanel
+                    mapFrame={activeMapFrame}
+                    onUpdateElement={onUpdateElement}
+                  />
                 </div>
               </>
             )}
@@ -1508,6 +1663,15 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                   <Trash2 className="w-4 h-4" />
                   <span>Ka tirtir Bogga</span>
                 </button>
+
+                {selectedElement.type === 'map' && (
+                  <div className="pt-1 border-t border-[#223250]">
+                    <BoundaryClippingControlsPanel
+                      mapFrame={selectedElement as MapFrameElement}
+                      onUpdateElement={onUpdateElement}
+                    />
+                  </div>
+                )}
               </>
             ) : (
               <p className="text-[#a9b8d0] rounded-xl bg-[#060d18] border border-[#223250] p-3">
