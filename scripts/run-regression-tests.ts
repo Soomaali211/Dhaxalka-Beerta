@@ -153,10 +153,12 @@ import {
   locatePointOnFarm,
 } from '../src/utils/precisionGpsEngine';
 import {
+  buildAutomaticPrintLayoutElements,
   computeInitialMapExtentForFrame,
   computeScaleBarMetrics,
   createBlankPrintLayoutDocument,
   createDefaultMapBoundaryClipping,
+  createDefaultMapLayers,
   createLayoutHistory,
   createLegendElement,
   createMapFrameElement,
@@ -174,6 +176,7 @@ import {
   loadAllPrintLayouts,
   mmToUnit,
   normalizeMapBoundaryClipping,
+  normalizeMapLayers,
   panMapExtentByMmDelta,
   pushLayoutHistory,
   redoLayoutHistory,
@@ -187,6 +190,7 @@ import {
 } from '../src/utils/printLayoutStorage';
 import {
   buildPageSvgString,
+  classifyPrintLayoutPlotsAndHalves,
   computeBasemapTilesForMapFrame,
   measureTextWidthMm,
   preloadBasemapTilesForDocument,
@@ -5109,8 +5113,8 @@ async function runSection24UnifiedImportShapefileAndSpecialRoadsTests(): Promise
       approxEqual(shrunkDelta, 2.0, 0.05) &&
         Boolean(exportLayers['Internal_Roads']) &&
         exportLayers['Internal_Roads'].length === (withColRoad?.roads?.length || -1) &&
-        renderedSvg.includes('#F59E0B'),
-      `24.7: Shrinking Special Road to 10m shifts beyond blocks inward by 2m; Internal_Roads exports all road polygons & highlights amber special road in SVG`
+        renderedSvg.includes('#FED7AA'),
+      `24.7: Shrinking Special Road to 10m shifts beyond blocks inward by 2m; Internal_Roads exports all road polygons & highlights peach special road (#FED7AA) in SVG`
     );
   }
 
@@ -5406,13 +5410,13 @@ async function runSection25BoundaryClippingAndTopOverlayRemovalTests() {
       dashText.includes('MapMeasurementManager') &&
       dashText.includes('Muuji Half Plots') &&
       dashText.includes("label: 'Milkiyadda'") &&
-      dashText.includes('boundaryMaskPane') &&
-      dashText.includes('buildInverseWorldMaskLatLngs') &&
+      !dashText.includes('boundaryMaskPane') &&
+      !dashText.includes('buildInverseWorldMaskLatLngs') &&
       dashText.includes('clipPolygonRingToBoundaryUtm') &&
       dashText.includes('clipPolylineToBoundaryUtm') &&
       dashText.includes('findSafeClippedLabelPointUtm') &&
       cssText.includes('background-color: #060d18;'),
-    '25.8B: Preserved Print Layout, FAB +, Measurement/Ruler, Right-Rail Milkiyadda/Half Plots controls, neutral canvas CSS, and full Leaflet inverse-mask + vector clipping'
+    '25.8B: Preserved Print Layout, FAB +, Measurement/Ruler, Right-Rail Milkiyadda/Half Plots controls, unmasked full basemap (no basemap clip mask), and vector GIS clipping'
   );
 }
 
@@ -5722,6 +5726,20 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
     return out;
   };
 
+  const extractBlockPolys = (svg: string): [number, number][][] => {
+    const out: [number, number][][] = [];
+    const re = /<polygon data-layer="blocks" points="([^"]+)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(svg)) !== null) {
+      const pts = m[1].split(' ').map((pair) => {
+        const [xs, ys] = pair.split(',');
+        return svgMmToUtm(Number(xs), Number(ys));
+      });
+      out.push(pts);
+    }
+    return out;
+  };
+
   const extractPolylinesByStroke = (svg: string, strokeHex: string): [number, number][][] => {
     const out: [number, number][][] = [];
     const re = new RegExp(`<polyline points="([^"]+)" fill="none" stroke="${strokeHex}"`, 'g');
@@ -5773,17 +5791,17 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
 
   // 26.2 All 4 OFF -> complete original geometries (including exterior portions & outside labels) appear
   const svgAllOff = renderForConfig({ blocks: false, plots: false, halfPlots: false, roads: false });
-  const offBlocks = extractAttrPolysByFill(svgAllOff, '#DCFCE7');
+  const offBlocks = extractBlockPolys(svgAllOff);
   const offFullPlots = extractAttrPolysByFill(svgAllOff, '#FFFFFF');
   const offHalfPlots = [
-    ...extractAttrPolysByFill(svgAllOff, '#FEF08A'),
-    ...extractAttrPolysByFill(svgAllOff, '#FDE047'),
+    ...extractAttrPolysByFill(svgAllOff, '#CCFBF1'),
+    ...extractAttrPolysByFill(svgAllOff, '#FECACA'),
   ];
   const offRoadPolys = [
     ...extractAttrPolysByFill(svgAllOff, '#E2E8F0'),
-    ...extractAttrPolysByFill(svgAllOff, '#F59E0B'),
+    ...extractAttrPolysByFill(svgAllOff, '#FED7AA'),
   ];
-  const offRoadLines = extractPolylinesByStroke(svgAllOff, '#64748B');
+  const offRoadLines = extractPolylinesByStroke(svgAllOff, '#CBD5E1');
   assert(
     offBlocks.length === 2 &&
       hasVertexBeyondMaxX(offBlocks, 110) &&
@@ -5802,15 +5820,15 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
 
   // 26.3 Independent Test 1: Blocks ON only (Plots, Half Plots, Roads remain complete!)
   const svgBlocksOnly = renderForConfig({ blocks: true, plots: false, halfPlots: false, roads: false });
-  const boBlocks = extractAttrPolysByFill(svgBlocksOnly, '#DCFCE7');
+  const boBlocks = extractBlockPolys(svgBlocksOnly);
   const boFullPlots = extractAttrPolysByFill(svgBlocksOnly, '#FFFFFF');
   const boHalfPlots = [
-    ...extractAttrPolysByFill(svgBlocksOnly, '#FEF08A'),
-    ...extractAttrPolysByFill(svgBlocksOnly, '#FDE047'),
+    ...extractAttrPolysByFill(svgBlocksOnly, '#CCFBF1'),
+    ...extractAttrPolysByFill(svgBlocksOnly, '#FECACA'),
   ];
   const boRoadPolys = [
     ...extractAttrPolysByFill(svgBlocksOnly, '#E2E8F0'),
-    ...extractAttrPolysByFill(svgBlocksOnly, '#F59E0B'),
+    ...extractAttrPolysByFill(svgBlocksOnly, '#FED7AA'),
   ];
   assert(
     boBlocks.length === 1 &&
@@ -5830,15 +5848,15 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
     halfPlots: true,
     roads: false,
   });
-  const phBlocks = extractAttrPolysByFill(svgPlotsAndHalfOnly, '#DCFCE7');
+  const phBlocks = extractBlockPolys(svgPlotsAndHalfOnly);
   const phFullPlots = extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FFFFFF');
   const phHalfPlots = [
-    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FEF08A'),
-    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FDE047'),
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#CCFBF1'),
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FECACA'),
   ];
   const phRoadPolys = [
     ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#E2E8F0'),
-    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#F59E0B'),
+    ...extractAttrPolysByFill(svgPlotsAndHalfOnly, '#FED7AA'),
   ];
   assert(
     phBlocks.length === 2 &&
@@ -5867,11 +5885,9 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
   });
   assert(
     !hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FFFFFF'), 100.2) &&
-      hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FEF08A'), 110) &&
-      hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#FDE047'), 110) &&
+      hasVertexBeyondMaxX(extractAttrPolysByFill(svgFullPlotsOnly, '#CCFBF1'), 110) &&
       hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FFFFFF'), 110) &&
-      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FEF08A'), 100.2) &&
-      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#FDE047'), 100.2),
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgHalfPlotsOnly, '#CCFBF1'), 100.2),
     '26.5: Plots and Half Plots boundary clipping controls operate completely independently from one another'
   );
 
@@ -5879,15 +5895,15 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
   const svgRoadsOnly = renderForConfig({ blocks: false, plots: false, halfPlots: false, roads: true });
   const roRoadPolys = [
     ...extractAttrPolysByFill(svgRoadsOnly, '#E2E8F0'),
-    ...extractAttrPolysByFill(svgRoadsOnly, '#F59E0B'),
+    ...extractAttrPolysByFill(svgRoadsOnly, '#FED7AA'),
   ];
-  const roRoadLines = extractPolylinesByStroke(svgRoadsOnly, '#64748B');
+  const roRoadLines = extractPolylinesByStroke(svgRoadsOnly, '#CBD5E1');
   assert(
     roRoadPolys.length === 1 &&
       !hasVertexBeyondMaxX(roRoadPolys, 100.2) &&
       roRoadLines.length === 1 &&
       !hasVertexBeyondMaxX(roRoadLines, 100.2) &&
-      hasVertexBeyondMaxX(extractAttrPolysByFill(svgRoadsOnly, '#DCFCE7'), 110) &&
+      hasVertexBeyondMaxX(extractBlockPolys(svgRoadsOnly), 110) &&
       hasVertexBeyondMaxX(extractAttrPolysByFill(svgRoadsOnly, '#FFFFFF'), 110),
     '26.6: Clipping Roads ONLY clips both Polygon road corridors and MultiLineString road lines strictly inside boundary while Blocks & Plots stay complete'
   );
@@ -5895,12 +5911,12 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
   // 26.7 All 4 ON + MultiPolygon Official Boundary support
   const svgAllOn = renderForConfig({ blocks: true, plots: true, halfPlots: true, roads: true });
   assert(
-    !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#DCFCE7'), 100.2) &&
+    !hasVertexBeyondMaxX(extractBlockPolys(svgAllOn), 100.2) &&
       !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FFFFFF'), 100.2) &&
-      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FEF08A'), 100.2) &&
-      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FDE047'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#CCFBF1'), 100.2) &&
+      !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#FECACA'), 100.2) &&
       !hasVertexBeyondMaxX(extractAttrPolysByFill(svgAllOn, '#E2E8F0'), 100.2) &&
-      !hasVertexBeyondMaxX(extractPolylinesByStroke(svgAllOn, '#64748B'), 100.2) &&
+      !hasVertexBeyondMaxX(extractPolylinesByStroke(svgAllOn, '#CBD5E1'), 100.2) &&
       !svgAllOn.includes('BLK-OUT') &&
       !svgAllOn.includes('>P99<'),
     '26.7: All 4 Boundary Clipping controls ON hides every outside feature & label and clips every crossing Polygon/LineString inside official Farm Boundary'
@@ -6035,6 +6051,273 @@ async function runSection26PrintLayoutBoundaryClippingTests() {
   );
 }
 
+async function runSection27SeparatedHalfPlotsAndAutoGeneratorTests() {
+  console.log('\n=== Section 27: Print Layout Separated Half Plots & Automatic Generator Map ===');
+
+  // 27.1 Default layers & legacy layer upgrade cleanly separate half_plots_valid vs half_plots_other
+  const defaultLayers = createDefaultMapLayers();
+  const validLayer = defaultLayers.find((l) => l.id === 'half_plots_valid');
+  const otherLayer = defaultLayers.find((l) => l.id === 'half_plots_other');
+  const legacyUpgraded = normalizeMapLayers([
+    {
+      id: 'boundaries',
+      label: 'Xuduudka Beerta',
+      visible: true,
+      opacity: 1,
+      order: 1,
+      strokeColor: '#E31A1C',
+      fillColor: 'transparent',
+      strokeWidth: 0.65,
+    },
+    {
+      id: 'plots',
+      label: 'Plots & Half-Plots',
+      visible: false,
+      opacity: 0.95,
+      order: 2,
+      strokeColor: '#1E293B',
+      fillColor: '#FFFFFF',
+      strokeWidth: 0.25,
+    },
+  ]);
+  const upgradedValid = legacyUpgraded.find((l) => l.id === 'half_plots_valid');
+  const upgradedOther = legacyUpgraded.find((l) => l.id === 'half_plots_other');
+  assert(
+    Boolean(validLayer && otherLayer) &&
+      validLayer!.fillColor === '#CCFBF1' &&
+      otherLayer!.fillColor === '#FECACA' &&
+      validLayer!.label.includes('Gudaha Xuduudka') &&
+      Boolean(upgradedValid && upgradedOther) &&
+      upgradedValid!.visible === false &&
+      upgradedOther!.visible === false,
+    '27.1: Default and upgraded Print Layout layers distinctly separate Half Plot Buuxa (Gudaha Xuduudka) and Half Plot Kale'
+  );
+
+  // 27.2 Real subdivision run + irregular sample boundary producing valid inside half plots AND partial/other half plots
+  const originLon = 45.32;
+  const originLat = 2.04;
+  const approxDegPerM = 1 / 111320;
+  // Slightly tilted / narrow farm trapezoid so some plots fit full, some yield valid 216m2 halves, and some yield non-qualifying partial cells
+  const testBoundaryRing = [
+    [originLon, originLat],
+    [originLon + 165 * approxDegPerM, originLat + 8 * approxDegPerM],
+    [originLon + 150 * approxDegPerM, originLat + 118 * approxDegPerM],
+    [originLon - 12 * approxDegPerM, originLat + 115 * approxDegPerM],
+    [originLon, originLat],
+  ] as [number, number][];
+
+  const baseState = createEmptyLandSubdivisionState();
+  baseState.selectedBoundaryIndex = 0;
+  baseState.boundaryItems = [
+    {
+      name: 'Beerta Tijaabada Half Plots',
+      type: 'Polygon',
+      coords: testBoundaryRing,
+    },
+  ];
+  const computedResult = computeLandSubdivision(
+    baseState.boundaryItems[0],
+    null,
+    baseState.params
+  );
+  assert(
+    Boolean(computedResult && computedResult.plots.length > 0),
+    '27.2A: Test subdivision computes full plots'
+  );
+
+  const resultWithMixedHalves: SubdivisionComputationResult = computedResult!;
+  const sampleValidHalfId = resultWithMixedHalves.htmlHalvesCounted?.[0]?.id || '';
+
+  const stateSnapshot = JSON.stringify(baseState);
+  const classified = classifyPrintLayoutPlotsAndHalves(resultWithMixedHalves, baseState);
+  assert(
+    classified.fullPlots.length > 0 &&
+      classified.validHalfPlots.length > 0 &&
+      classified.otherHalfPlots.length > 0 &&
+      Boolean(sampleValidHalfId),
+    '27.2B: classifyPrintLayoutPlotsAndHalves separates Full Plots, Valid Inside Half Plots, and Other Partial Half Plots cleanly'
+  );
+
+  // 27.3 Distinct SVG styling & independent layer visibility toggles + auto-synced Legend counts
+  const docSep = createBlankPrintLayoutDocument('case_sep', 'Separated Half Plots Test');
+  const mapFrameSep = createMapFrameElement({
+    pageId: docSep.pages[0].id,
+    projectId: 'case_sep',
+    xMm: 10,
+    yMm: 10,
+    widthMm: 140,
+    heightMm: 120,
+    subdivisionResult: resultWithMixedHalves,
+    existingElements: [],
+    name: 'Sep Map',
+  });
+  const legendSep = createLegendElement({
+    pageId: docSep.pages[0].id,
+    linkedMapFrame: mapFrameSep,
+    existingElements: [mapFrameSep],
+  });
+  legendSep.yMm = 140;
+  legendSep.heightMm = 90;
+  docSep.elements = [mapFrameSep, legendSep];
+
+  const renderCtx27: PrintLayoutRenderContext = {
+    savedCases: [],
+    activeCaseId: 'case_sep',
+    liveSubdivisionState: baseState,
+    liveSubdivisionResult: resultWithMixedHalves,
+  };
+  const svgSepAll = buildPageSvgString(docSep, docSep.pages[0].id, renderCtx27, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+
+  // Hide ONLY valid half plots vs ONLY other half plots
+  const docNoValid = createBlankPrintLayoutDocument('case_sep', 'No Valid');
+  docNoValid.elements = [
+    {
+      ...mapFrameSep,
+      pageId: docNoValid.pages[0].id,
+      layers: mapFrameSep.layers.map((l) =>
+        l.id === 'half_plots_valid' ? { ...l, visible: false } : l
+      ),
+    },
+  ];
+  const svgNoValid = buildPageSvgString(docNoValid, docNoValid.pages[0].id, renderCtx27, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+
+  const docNoOther = createBlankPrintLayoutDocument('case_sep', 'No Other');
+  docNoOther.elements = [
+    {
+      ...mapFrameSep,
+      pageId: docNoOther.pages[0].id,
+      layers: mapFrameSep.layers.map((l) =>
+        l.id === 'half_plots_other' ? { ...l, visible: false } : l
+      ),
+    },
+  ];
+  const svgNoOther = buildPageSvgString(docNoOther, docNoOther.pages[0].id, renderCtx27, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+
+  assert(
+    svgSepAll.includes('fill="#CCFBF1"') &&
+      svgSepAll.includes('fill="#FECACA"') &&
+      svgSepAll.includes('stroke-dasharray="0.7 0.45"') &&
+      svgSepAll.includes('stroke="#B91C1C"') &&
+      svgSepAll.includes('stroke="#1D4ED8"') &&
+      svgSepAll.includes('data-layer="boundary-fill"') &&
+      svgSepAll.includes('Half Plot Buuxa') &&
+      svgSepAll.includes('Half Plot Kale') &&
+      !svgNoValid.includes('fill="#CCFBF1"') &&
+      svgNoValid.includes('fill="#FECACA"') &&
+      svgNoOther.includes('fill="#CCFBF1"') &&
+      !svgNoOther.includes('stroke-dasharray="0.7 0.45"'),
+    '27.3: Valid Inside Half Plots (#CCFBF1 mint-teal solid), Other Half Plots (#FECACA coral-pink dashed), dashed red boundary & blue/red blocks match visual reference and toggle independently'
+  );
+
+  // 27.4 Boundary clipping clips separated half plots cleanly when enabled
+  const docClipTest = createBlankPrintLayoutDocument('case_sep', 'Half Clip');
+  docClipTest.elements = [
+    {
+      ...mapFrameSep,
+      pageId: docClipTest.pages[0].id,
+      boundaryClipping: { blocks: false, plots: false, halfPlots: true, roads: false },
+    },
+  ];
+  const svgHalfClipped = buildPageSvgString(docClipTest, docClipTest.pages[0].id, renderCtx27, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+  assert(
+    svgHalfClipped.includes(sampleValidHalfId) && svgHalfClipped.includes('fill="#CCFBF1"'),
+    '27.4: Separated inside-boundary Half Plot renders cleanly under halfPlots boundary clipping'
+  );
+
+  // 27.5 Automatic Generator Map produces complete, within-margins, non-overlapping Portrait AND Landscape layouts
+  const orientations: ('portrait' | 'landscape')[] = ['portrait', 'landscape'];
+  for (const orient of orientations) {
+    const autoDoc = createBlankPrintLayoutDocument('case_sep', 'Beerta Qardho GIS');
+    autoDoc.pageConfig.sizePreset = orient === 'landscape' ? 'A3' : 'A4';
+    autoDoc.pageConfig.orientation = orient;
+    const built = buildAutomaticPrintLayoutElements({
+      doc: autoDoc,
+      pageId: autoDoc.pages[0].id,
+      projectId: 'case_sep',
+      savedCase: null,
+      subdivisionState: baseState,
+      subdivisionResult: resultWithMixedHalves,
+    });
+    autoDoc.elements = built.elements;
+
+    const { widthMm: pw, heightMm: ph } = getPageDimensionsMm(autoDoc.pageConfig);
+    const m = autoDoc.pageConfig.marginsMm;
+    const typesPresent = new Set(built.elements.map((e) => e.type));
+
+    const allInsidePage = built.elements.every(
+      (e) =>
+        e.xMm >= m.left - 0.2 &&
+        e.yMm >= m.top - 0.2 &&
+        e.xMm + e.widthMm <= pw - m.right + 0.2 &&
+        e.yMm + e.heightMm <= ph - m.bottom + 0.2 &&
+        e.widthMm > 5 &&
+        e.heightMm > 4
+    );
+
+    // Check pairwise bounding-box overlap ignoring intentional north_arrow overlay tucked inside top-right corner of map frame
+    let hasUnexpectedOverlap = false;
+    const nonOverlay = built.elements.filter((e) => e.type !== 'north_arrow');
+    for (let i = 0; i < nonOverlay.length; i++) {
+      for (let j = i + 1; j < nonOverlay.length; j++) {
+        const a = nonOverlay[i];
+        const b = nonOverlay[j];
+        const oxOverlap = Math.min(a.xMm + a.widthMm, b.xMm + b.widthMm) - Math.max(a.xMm, b.xMm);
+        const oyOverlap = Math.min(a.yMm + a.heightMm, b.yMm + b.heightMm) - Math.max(a.yMm, b.yMm);
+        if (oxOverlap > 0.5 && oyOverlap > 0.5) {
+          hasUnexpectedOverlap = true;
+        }
+      }
+    }
+
+    const generatedSvg = buildPageSvgString(autoDoc, autoDoc.pages[0].id, renderCtx27, {
+      includeEditorGuides: false,
+      allowDirectTileUrls: false,
+    });
+
+    assert(
+      typesPresent.has('map') &&
+        typesPresent.has('legend') &&
+        typesPresent.has('north_arrow') &&
+        typesPresent.has('scale_bar') &&
+        typesPresent.has('stats') &&
+        typesPresent.has('table') &&
+        typesPresent.has('metadata') &&
+        allInsidePage &&
+        !hasUnexpectedOverlap &&
+        generatedSvg.includes('Miisaanka 1:') &&
+        generatedSvg.includes('Half Plot Buuxa') &&
+        generatedSvg.includes('Half Plot Kale') &&
+        generatedSvg.includes('Half Buuxa (Gudaha)'),
+      `27.5 (${orient}): Automatic Generator Map builds non-overlapping map, north arrow, scale bar, legend, GIS stats, blocks table, and metadata inside margins`
+    );
+  }
+
+  // 27.6 Verify PrintLayoutDesignerView renders Automatic Generator Map button & source GIS state stayed untouched
+  const designerText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/PrintLayoutDesignerView.tsx'),
+    'utf8'
+  );
+  assert(
+    designerText.includes('Automatic Generator Map') &&
+      designerText.includes('handleAutoGenerateMapLayout') &&
+      designerText.includes('data-testid="auto-generator-map-btn"') &&
+      JSON.stringify(baseState) === stateSnapshot,
+    '27.6: PrintLayoutDesignerView exposes Automatic Generator Map button cleanly and original GIS state remains 100% unmutated'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
@@ -6046,6 +6329,7 @@ runSection16SahankaTests()
   .then(() => runSection24UnifiedImportShapefileAndSpecialRoadsTests())
   .then(() => runSection25BoundaryClippingAndTopOverlayRemovalTests())
   .then(() => runSection26PrintLayoutBoundaryClippingTests())
+  .then(() => runSection27SeparatedHalfPlotsAndAutoGeneratorTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);

@@ -50,6 +50,7 @@ import {
   getPageDimensionsMm,
   mmToUnit,
   normalizeMapBoundaryClipping,
+  normalizeMapLayers,
   syncLegendEntriesWithMap,
   unitToMm,
 } from '../utils/printLayoutStorage';
@@ -465,7 +466,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                     <Layers className="w-3.5 h-3.5 text-[#22c55e]" />
                     <span>Lakabyada Khariidadda</span>
                   </div>
-                  {[...activeMapFrame.layers]
+                  {[...normalizeMapLayers(activeMapFrame.layers)]
                     .sort((a, b) => a.order - b.order)
                     .map((layer, idx, arr) => (
                       <div
@@ -480,7 +481,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                                 cur.type === 'map'
                                   ? {
                                       ...cur,
-                                      layers: cur.layers.map((l) =>
+                                      layers: normalizeMapLayers(cur.layers).map((l) =>
                                         l.id === layer.id ? { ...l, visible: !l.visible } : l
                                       ),
                                     }
@@ -494,6 +495,18 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                             ) : (
                               <EyeOff className="w-4 h-4 text-[#64748B] shrink-0" />
                             )}
+                            <span
+                              className={`w-3 h-3 rounded-sm shrink-0 border ${
+                                layer.id === 'half_plots_other' ? 'border-dashed' : ''
+                              }`}
+                              style={{
+                                backgroundColor:
+                                  layer.fillColor && layer.fillColor !== 'transparent'
+                                    ? layer.fillColor
+                                    : layer.strokeColor || '#22c55e',
+                                borderColor: layer.strokeColor || '#e8eef7',
+                              }}
+                            />
                             <span className="truncate">{layer.label}</span>
                           </button>
                           <div className="flex items-center gap-1 shrink-0">
@@ -503,13 +516,14 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                               onClick={() =>
                                 onUpdateElement(activeMapFrame.id, (cur) => {
                                   if (cur.type !== 'map') return cur;
-                                  const sorted = [...cur.layers].sort((a, b) => a.order - b.order);
+                                  const norm = normalizeMapLayers(cur.layers);
+                                  const sorted = [...norm].sort((a, b) => a.order - b.order);
                                   if (idx <= 0) return cur;
                                   const prevOrd = sorted[idx - 1].order;
                                   const curOrd = sorted[idx].order;
                                   return {
                                     ...cur,
-                                    layers: cur.layers.map((l) =>
+                                    layers: norm.map((l) =>
                                       l.id === layer.id
                                         ? { ...l, order: prevOrd }
                                         : l.id === sorted[idx - 1].id
@@ -529,13 +543,14 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                               onClick={() =>
                                 onUpdateElement(activeMapFrame.id, (cur) => {
                                   if (cur.type !== 'map') return cur;
-                                  const sorted = [...cur.layers].sort((a, b) => a.order - b.order);
+                                  const norm = normalizeMapLayers(cur.layers);
+                                  const sorted = [...norm].sort((a, b) => a.order - b.order);
                                   if (idx >= sorted.length - 1) return cur;
                                   const nextOrd = sorted[idx + 1].order;
                                   const curOrd = sorted[idx].order;
                                   return {
                                     ...cur,
-                                    layers: cur.layers.map((l) =>
+                                    layers: norm.map((l) =>
                                       l.id === layer.id
                                         ? { ...l, order: nextOrd }
                                         : l.id === sorted[idx + 1].id
@@ -562,7 +577,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                                   cur.type === 'map'
                                     ? {
                                         ...cur,
-                                        layers: cur.layers.map((l) =>
+                                        layers: normalizeMapLayers(cur.layers).map((l) =>
                                           l.id === layer.id
                                             ? { ...l, strokeColor: e.target.value }
                                             : l
@@ -585,7 +600,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                                   cur.type === 'map'
                                     ? {
                                         ...cur,
-                                        layers: cur.layers.map((l) =>
+                                        layers: normalizeMapLayers(cur.layers).map((l) =>
                                           l.id === layer.id
                                             ? { ...l, opacity: Number(e.target.value) }
                                             : l
@@ -917,7 +932,11 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                         className="w-4 h-4 accent-[#22c55e]"
                       />
                       <span
-                        className="w-3.5 h-3.5 rounded shrink-0 border"
+                        className={`w-3.5 h-3.5 rounded shrink-0 border ${
+                          entry.symbolType === 'hatch' || entry.layerKey === 'half_plots_other'
+                            ? 'border-dashed'
+                            : ''
+                        }`}
                         style={{
                           backgroundColor: entry.color,
                           borderColor: entry.strokeColor,

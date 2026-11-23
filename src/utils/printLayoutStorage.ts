@@ -24,8 +24,10 @@ import {
   TableElement,
   TextElement,
 } from '../types/printLayout';
-import { SubdivisionComputationResult } from '../types/landSubdivision';
+import { SavedInheritanceCase } from '../types/inheritance';
+import { LandSubdivisionState, SubdivisionComputationResult } from '../types/landSubdivision';
 import { safePersistJsonToLocalStorage } from './androidApkBridge';
+import { computeUnifiedFarmMetrics } from './unifiedMetrics';
 
 export const PRINT_LAYOUTS_STORAGE_KEY = 'beeraha_print_layouts_v1';
 
@@ -128,46 +130,66 @@ export function createDefaultMapLayers(): MapFrameLayerConfig[] {
       visible: true,
       opacity: 1,
       order: 1,
-      strokeColor: '#E31A1C',
-      fillColor: 'transparent',
-      strokeWidth: 0.65,
+      strokeColor: '#B91C1C',
+      fillColor: '#E2E8F0',
+      strokeWidth: 0.55,
     },
     {
       id: 'roads',
       label: 'Waddooyinka & Jidadka',
       visible: true,
-      opacity: 0.9,
+      opacity: 0.95,
       order: 2,
-      strokeColor: '#64748B',
+      strokeColor: '#CBD5E1',
       fillColor: '#E2E8F0',
-      strokeWidth: 0.35,
+      strokeWidth: 0.25,
     },
     {
       id: 'blocks',
       label: 'Blocks',
       visible: true,
-      opacity: 0.9,
+      opacity: 1,
       order: 3,
-      strokeColor: '#0F172A',
-      fillColor: '#DCFCE7',
-      strokeWidth: 0.45,
+      strokeColor: '#1D4ED8',
+      fillColor: 'transparent',
+      strokeWidth: 0.42,
     },
     {
       id: 'plots',
-      label: 'Plots & Half-Plots',
+      label: 'Plots Buuxa',
       visible: true,
-      opacity: 0.95,
+      opacity: 0.98,
       order: 4,
-      strokeColor: '#1E293B',
+      strokeColor: '#475569',
       fillColor: '#FFFFFF',
-      strokeWidth: 0.25,
+      strokeWidth: 0.22,
+    },
+    {
+      id: 'half_plots_other',
+      label: 'Half Plot Kale (Qayb / Aan Buuxin)',
+      visible: true,
+      opacity: 0.92,
+      order: 5,
+      strokeColor: '#DC2626',
+      fillColor: '#FECACA',
+      strokeWidth: 0.26,
+    },
+    {
+      id: 'half_plots_valid',
+      label: 'Half Plot Buuxa (Gudaha Xuduudka)',
+      visible: true,
+      opacity: 0.96,
+      order: 6,
+      strokeColor: '#0F766E',
+      fillColor: '#CCFBF1',
+      strokeWidth: 0.3,
     },
     {
       id: 'special_plots',
       label: 'Aagagga & Plots Gaarka ah',
       visible: true,
       opacity: 0.92,
-      order: 5,
+      order: 7,
       strokeColor: '#7C3AED',
       fillColor: '#C4B5FD',
       strokeWidth: 0.35,
@@ -177,7 +199,7 @@ export function createDefaultMapLayers(): MapFrameLayerConfig[] {
       label: 'Dooxyada (Wadis)',
       visible: true,
       opacity: 0.95,
-      order: 6,
+      order: 8,
       strokeColor: '#0284C7',
       fillColor: 'transparent',
       strokeWidth: 0.6,
@@ -187,12 +209,68 @@ export function createDefaultMapLayers(): MapFrameLayerConfig[] {
       label: 'Lakabyada Dheeraadka ah',
       visible: true,
       opacity: 0.85,
-      order: 7,
+      order: 9,
       strokeColor: '#F59E0B',
       fillColor: '#FDE68A',
       strokeWidth: 0.35,
     },
   ];
+}
+
+/**
+ * Ensures older saved MapFrame layers smoothly gain separated `half_plots_valid` & `half_plots_other` layers
+ * without losing user visibility/opacity/color/order preferences.
+ */
+export function normalizeMapLayers(
+  layers?: MapFrameLayerConfig[] | null
+): MapFrameLayerConfig[] {
+  const defaults = createDefaultMapLayers();
+  if (!Array.isArray(layers) || layers.length === 0) return defaults;
+
+  const byId = new Map<string, MapFrameLayerConfig>();
+  layers.forEach((l) => {
+    if (l && typeof l.id === 'string') {
+      byId.set(l.id, { ...l });
+    }
+  });
+
+  const plotsLayer = byId.get('plots');
+  const upgraded: MapFrameLayerConfig[] = [...layers]
+    .filter((l): l is MapFrameLayerConfig => Boolean(l && typeof l.id === 'string'))
+    .map((l) =>
+      l.id === 'plots' && l.label === 'Plots & Half-Plots'
+        ? { ...l, label: 'Plots Buuxa' }
+        : { ...l }
+    );
+
+  const missingDefaults = defaults.filter((d) => !byId.has(d.id));
+  if (missingDefaults.length === 0) {
+    return upgraded;
+  }
+
+  // Insert newly introduced half-plot layers right after `plots` if present, inheriting `plots` visibility
+  const result: MapFrameLayerConfig[] = [];
+  let insertedHalves = false;
+  for (const item of upgraded.sort((a, b) => a.order - b.order)) {
+    result.push(item);
+    if (item.id === 'plots' && !insertedHalves) {
+      insertedHalves = true;
+      for (const m of missingDefaults) {
+        if (m.id === 'half_plots_other' || m.id === 'half_plots_valid') {
+          result.push({
+            ...m,
+            visible: plotsLayer ? plotsLayer.visible : m.visible,
+          });
+        }
+      }
+    }
+  }
+  for (const m of missingDefaults) {
+    if (!result.some((r) => r.id === m.id)) {
+      result.push({ ...m });
+    }
+  }
+  return result.map((l, idx) => ({ ...l, order: idx + 1 }));
 }
 
 export function computeInitialMapExtentForFrame(
@@ -398,7 +476,7 @@ export function syncLegendEntriesWithMap(
   existingEntries: LegendEntryConfig[]
 ): LegendEntryConfig[] {
   if (!mapFrame) return existingEntries;
-  const visibleLayers = [...mapFrame.layers]
+  const visibleLayers = normalizeMapLayers(mapFrame.layers)
     .filter((l) => l.visible)
     .sort((a, b) => a.order - b.order);
 
@@ -411,6 +489,8 @@ export function syncLegendEntriesWithMap(
     const symbolType =
       layer.id === 'wadis' || layer.id === 'roads'
         ? 'line'
+        : layer.id === 'half_plots_other'
+        ? 'hatch'
         : 'polygon';
     return {
       id: prev?.id || `leg_${layer.id}`,
@@ -861,6 +941,7 @@ export function hydratePrintLayoutDocument(raw: unknown): PrintLayoutDocument | 
           el && el.type === 'map'
             ? {
                 ...el,
+                layers: normalizeMapLayers((el as MapFrameElement).layers),
                 boundaryClipping: normalizeMapBoundaryClipping(
                   (el as MapFrameElement).boundaryClipping
                 ),
@@ -868,6 +949,455 @@ export function hydratePrintLayoutDocument(raw: unknown): PrintLayoutDocument | 
             : el
         )
       : [],
+  };
+}
+
+export interface AutomaticMapLayoutBuildParams {
+  doc: PrintLayoutDocument;
+  pageId: string;
+  projectId: string;
+  savedCase: SavedInheritanceCase | null;
+  subdivisionState: LandSubdivisionState;
+  subdivisionResult: SubdivisionComputationResult | null;
+}
+
+export interface AutomaticMapLayoutBuildResult {
+  elements: LayoutElement[];
+  mapFrameId: string;
+}
+
+function chooseNiceGridIntervalM(extent: MapFrameExtent | null): number {
+  if (!extent) return 100;
+  const maxSpan = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY);
+  if (maxSpan <= 160) return 25;
+  if (maxSpan <= 360) return 50;
+  if (maxSpan <= 900) return 100;
+  if (maxSpan <= 2200) return 250;
+  return 500;
+}
+
+/**
+ * Automatically builds a complete, balanced, non-overlapping cartographic layout for the active page
+ * with Map Frame (neatline coords + UTM grid + separated valid vs other half plots), Title, Date/Location,
+ * North Arrow, Scale Bar, Auto-synced Legend with counts, GIS Summary Stats, Blocks Table, and Footer.
+ */
+export function buildAutomaticPrintLayoutElements(
+  params: AutomaticMapLayoutBuildParams
+): AutomaticMapLayoutBuildResult {
+  const { doc, pageId, projectId, savedCase, subdivisionState, subdivisionResult } = params;
+  const { widthMm: pageW, heightMm: pageH } = getPageDimensionsMm(doc.pageConfig);
+  const m = doc.pageConfig.marginsMm;
+  const innerX = Math.max(2, m.left);
+  const innerY = Math.max(2, m.top);
+  const innerW = Math.max(60, pageW - innerX - Math.max(2, m.right));
+  const innerH = Math.max(80, pageH - innerY - Math.max(2, m.bottom));
+  const isLandscape = innerW > innerH;
+
+  const round1 = (v: number) => +v.toFixed(1);
+  const metrics = computeUnifiedFarmMetrics(
+    subdivisionState,
+    subdivisionResult,
+    Boolean(subdivisionResult)
+  );
+  const hasBlocks = Boolean(
+    subdivisionResult &&
+      subdivisionResult.blocks.some((b) => b.id !== '__IMPORTED_PLOTS__' && b.rect.length >= 3)
+  );
+
+  const scalePt = Math.max(0.85, Math.min(1.25, Math.min(pageW, pageH) / 210));
+  const titleH = round1(8.5 * scalePt);
+  const metaRowH = round1(5.8 * scalePt);
+  const footerH = round1(6.2 * scalePt);
+  const footerY = round1(innerY + innerH - footerH);
+
+  // Header metadata elements
+  const titleText =
+    savedCase?.caseName?.trim() || doc.name?.trim() || 'Khariidadda Qaybinta Beerta (GIS Map)';
+  const refNum = savedCase?.referenceNumber ? ` · Tixraac: ${savedCase.referenceNumber}` : '';
+
+  const titleEl: MetadataElement = {
+    ...createMetadataElement({
+      pageId,
+      existingElements: [],
+      metaKind: 'page_title',
+      defaultText: titleText,
+    }),
+    xMm: round1(innerX),
+    yMm: round1(innerY),
+    widthMm: round1(innerW),
+    heightMm: titleH,
+    zIndex: 1,
+    fontSizePt: round1(14 * scalePt),
+    textAlign: 'center',
+    autoValue: false,
+  };
+
+  let locationDefault =
+    savedCase?.linkedGeometrySourceLabel ||
+    subdivisionState.boundaryItems?.[subdivisionState.selectedBoundaryIndex]?.name ||
+    'Goobta Mashruuca';
+  if (subdivisionResult && subdivisionResult.bring.length > 0) {
+    const ll = subdivisionResult.inv(subdivisionResult.bring[0]);
+    locationDefault = `${ll[1].toFixed(4)}°N, ${ll[0].toFixed(4)}°E (UTM ${subdivisionResult.zone}${subdivisionResult.south ? 'S' : 'N'})`;
+  }
+
+  const metaRowY = round1(innerY + titleH + 0.8);
+  const locationEl: MetadataElement = {
+    ...createMetadataElement({
+      pageId,
+      existingElements: [titleEl],
+      metaKind: 'location',
+      defaultText: locationDefault,
+    }),
+    xMm: round1(innerX),
+    yMm: metaRowY,
+    widthMm: round1(innerW * 0.66),
+    heightMm: metaRowH,
+    zIndex: 2,
+    fontSizePt: round1(8 * scalePt),
+    textAlign: 'left',
+    autoValue: true,
+    textColor: '#334155',
+  };
+
+  const dateEl: MetadataElement = {
+    ...createMetadataElement({
+      pageId,
+      existingElements: [titleEl, locationEl],
+      metaKind: 'date',
+      defaultText: new Date().toISOString().slice(0, 10),
+    }),
+    xMm: round1(innerX + innerW * 0.68),
+    yMm: metaRowY,
+    widthMm: round1(innerW * 0.32),
+    heightMm: metaRowH,
+    zIndex: 3,
+    fontSizePt: round1(8 * scalePt),
+    textAlign: 'right',
+    autoValue: true,
+    textColor: '#334155',
+  };
+
+  const bodyTop = round1(metaRowY + metaRowH + 1.5);
+  const bodyBottom = round1(footerY - 1.5);
+  const bodyH = Math.max(45, bodyBottom - bodyTop);
+
+  // Reserve neatline tick label space outside the map frame so ticks never overlap neighboring panels
+  const neatLeftPad = 11.5;
+  const neatTopPad = 5.2;
+  const neatBottomPad = 5.8;
+  const neatRightPad = 1.5;
+
+  let mapX = 0;
+  let mapY = 0;
+  let mapW = 0;
+  let mapH = 0;
+  let scaleX = 0;
+  let scaleY = 0;
+  let scaleW = 0;
+  let scaleH = 0;
+  let crsNoteX = 0;
+  let crsNoteY = 0;
+  let crsNoteW = 0;
+  let crsNoteH = 0;
+  let legendX = 0;
+  let legendY = 0;
+  let legendW = 0;
+  let legendH = 0;
+  let statsX = 0;
+  let statsY = 0;
+  let statsW = 0;
+  let statsH = 0;
+  let tableX = 0;
+  let tableY = 0;
+  let tableW = 0;
+  let tableH = 0;
+
+  if (isLandscape) {
+    const colGap = 3.5;
+    const leftAreaW = round1(innerW * 0.65);
+    const rightColX = round1(innerX + leftAreaW + colGap);
+    const rightColW = round1(innerW - leftAreaW - colGap);
+    const bottomBarH = round1(14 * scalePt);
+
+    mapX = round1(innerX + neatLeftPad);
+    mapY = round1(bodyTop + neatTopPad);
+    mapW = round1(Math.max(40, leftAreaW - neatLeftPad - neatRightPad));
+    mapH = round1(Math.max(40, bodyH - neatTopPad - neatBottomPad - bottomBarH - 2));
+
+    scaleX = round1(innerX);
+    scaleY = round1(mapY + mapH + neatBottomPad + 1.5);
+    scaleW = round1(Math.min(82, leftAreaW * 0.52));
+    scaleH = bottomBarH;
+
+    crsNoteX = round1(scaleX + scaleW + 2.5);
+    crsNoteY = scaleY;
+    crsNoteW = round1(Math.max(25, leftAreaW - scaleW - 2.5));
+    crsNoteH = bottomBarH;
+
+    const stackGap = 2.5;
+    if (hasBlocks) {
+      legendH = round1(bodyH * 0.38);
+      statsH = round1(bodyH * 0.34);
+      tableH = round1(Math.max(20, bodyH - legendH - statsH - stackGap * 2));
+    } else {
+      legendH = round1(bodyH * 0.52);
+      statsH = round1(Math.max(22, bodyH - legendH - stackGap));
+    }
+
+    legendX = rightColX;
+    legendY = round1(bodyTop);
+    legendW = rightColW;
+
+    statsX = rightColX;
+    statsY = round1(legendY + legendH + stackGap);
+    statsW = rightColW;
+
+    tableX = rightColX;
+    tableY = round1(statsY + statsH + stackGap);
+    tableW = rightColW;
+  } else {
+    // Portrait layout
+    const rowGap = 2.5;
+    const scaleStripH = round1(13.5 * scalePt);
+    const infoBoxH = round1(Math.max(54, bodyH * 0.34));
+    const mapSlotH = round1(Math.max(48, bodyH - infoBoxH - scaleStripH - rowGap * 2));
+
+    mapX = round1(innerX + neatLeftPad);
+    mapY = round1(bodyTop + neatTopPad);
+    mapW = round1(Math.max(45, innerW - neatLeftPad - neatRightPad));
+    mapH = round1(Math.max(38, mapSlotH - neatTopPad - neatBottomPad));
+
+    scaleX = round1(innerX);
+    scaleY = round1(mapY + mapH + neatBottomPad + 1.5);
+    scaleW = round1(Math.min(86, innerW * 0.50));
+    scaleH = scaleStripH;
+
+    crsNoteX = round1(scaleX + scaleW + 2.5);
+    crsNoteY = scaleY;
+    crsNoteW = round1(Math.max(30, innerW - scaleW - 2.5));
+    crsNoteH = scaleStripH;
+
+    const infoY = round1(scaleY + scaleStripH + rowGap);
+    const actualInfoH = round1(Math.max(36, bodyBottom - infoY));
+    const colGap = 3.0;
+
+    legendX = round1(innerX);
+    legendY = infoY;
+    legendW = round1(innerW * 0.45);
+    legendH = actualInfoH;
+
+    const rightX = round1(legendX + legendW + colGap);
+    const rightW = round1(innerW - legendW - colGap);
+    if (hasBlocks) {
+      statsH = round1(actualInfoH * 0.54);
+      tableH = round1(Math.max(18, actualInfoH - statsH - 2.0));
+      statsX = rightX;
+      statsY = infoY;
+      statsW = rightW;
+      tableX = rightX;
+      tableY = round1(statsY + statsH + 2.0);
+      tableW = rightW;
+    } else {
+      statsX = rightX;
+      statsY = infoY;
+      statsW = rightW;
+      statsH = actualInfoH;
+    }
+  }
+
+  const baseMap = createMapFrameElement({
+    pageId,
+    projectId,
+    xMm: mapX,
+    yMm: mapY,
+    widthMm: mapW,
+    heightMm: mapH,
+    subdivisionResult,
+    existingElements: [titleEl, locationEl, dateEl],
+    name: savedCase?.caseName ? `Khariidad · ${savedCase.caseName}` : 'Khariidad Toos ah',
+  });
+  const gridInterval = chooseNiceGridIntervalM(baseMap.extent);
+  const mapFrame: MapFrameElement = {
+    ...baseMap,
+    showNeatlineCoords: true,
+    coordFormat: 'utm',
+    showMapGrid: true,
+    gridIntervalM: gridInterval,
+    layers: createDefaultMapLayers(),
+    labels: {
+      ...baseMap.labels,
+      showBlockIds: true,
+      showPlotIds: true,
+      showOtherLabels: true,
+      blockFontSizePx: Math.round(7.5 * scalePt),
+      plotFontSizePx: Math.round(5.0 * scalePt),
+    },
+  };
+
+  // North Arrow tucked neatly inside top-right corner of the Map Frame
+  const naW = round1(Math.max(11, Math.min(16, mapW * 0.10)));
+  const naH = round1(naW * 1.32);
+  const northArrow: NorthArrowElement = {
+    ...createNorthArrowElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [titleEl, locationEl, dateEl, mapFrame],
+    }),
+    xMm: round1(mapX + mapW - naW - 2.5),
+    yMm: round1(mapY + 2.5),
+    widthMm: naW,
+    heightMm: naH,
+    zIndex: mapFrame.zIndex + 2,
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderColor: '#CBD5E1',
+    borderWidthMm: 0.25,
+    style: 'compass',
+  };
+
+  const scaleBar: ScaleBarElement = {
+    ...createScaleBarElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [titleEl, locationEl, dateEl, mapFrame, northArrow],
+    }),
+    xMm: scaleX,
+    yMm: scaleY,
+    widthMm: scaleW,
+    heightMm: scaleH,
+    zIndex: mapFrame.zIndex + 3,
+    autoSyncScale: true,
+    showRatioLabel: true,
+    fontSizePt: round1(7.2 * scalePt),
+    backgroundColor: '#F8FAFC',
+    borderColor: '#CBD5E1',
+    borderWidthMm: 0.25,
+  };
+
+  const crsLabel = subdivisionResult
+    ? `EPSG:${subdivisionResult.epsg} (UTM ${subdivisionResult.zone}${subdivisionResult.south ? 'S' : 'N'})`
+    : 'WGS84 / UTM';
+  const summaryNoteText = `${crsLabel} · ${metrics.blocksCount} Block · ${metrics.fullPlotsCount} Plots Buuxa · ${metrics.halfPlotsCount} Half Plot Buuxa`;
+  const crsNoteEl: TextElement = {
+    ...createTextElement({
+      pageId,
+      existingElements: [titleEl, locationEl, dateEl, mapFrame, northArrow, scaleBar],
+      text: summaryNoteText,
+    }),
+    name: 'Faahfaahinta CRS & Tirakoob',
+    xMm: crsNoteX,
+    yMm: crsNoteY,
+    widthMm: crsNoteW,
+    heightMm: crsNoteH,
+    zIndex: mapFrame.zIndex + 4,
+    fontSizePt: round1(7.5 * scalePt),
+    fontWeight: 'bold',
+    textAlign: 'left',
+    textColor: '#1E293B',
+    backgroundColor: '#F8FAFC',
+    borderColor: '#CBD5E1',
+    borderWidthMm: 0.25,
+  };
+
+  const legendEl: LegendElement = {
+    ...createLegendElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [titleEl, locationEl, dateEl, mapFrame, northArrow, scaleBar, crsNoteEl],
+    }),
+    xMm: legendX,
+    yMm: legendY,
+    widthMm: legendW,
+    heightMm: legendH,
+    zIndex: mapFrame.zIndex + 5,
+    autoSyncWithMap: true,
+    showCounts: true,
+    columns: legendW >= 92 ? 2 : 1,
+    titleFontSizePt: round1(9 * scalePt),
+    itemFontSizePt: round1(7.2 * scalePt),
+  };
+
+  const allStatsKeys: GisStatKey[] = [
+    'total_blocks',
+    'total_plots',
+    'half_plots',
+    'boundary_area',
+    'plots_area',
+    'divisible_area',
+    'plot_dimensions',
+    'road_width',
+    'excluded_plots',
+  ];
+  const statsEl: StatsElement = {
+    ...createStatsElement({
+      pageId,
+      linkedMapFrame: mapFrame,
+      existingElements: [titleEl, locationEl, dateEl, mapFrame, northArrow, scaleBar, crsNoteEl, legendEl],
+      selectedStatKeys: allStatsKeys,
+    }),
+    xMm: statsX,
+    yMm: statsY,
+    widthMm: statsW,
+    heightMm: statsH,
+    zIndex: mapFrame.zIndex + 6,
+    fontSizePt: round1(7.2 * scalePt),
+  };
+
+  const generated: LayoutElement[] = [
+    titleEl,
+    locationEl,
+    dateEl,
+    mapFrame,
+    northArrow,
+    scaleBar,
+    crsNoteEl,
+    legendEl,
+    statsEl,
+  ];
+
+  if (hasBlocks && tableH >= 18) {
+    const rawTable = createTableElement({
+      pageId,
+      existingElements: generated,
+      subdivisionResult,
+    });
+    const tableEl: TableElement = {
+      ...rawTable,
+      xMm: tableX,
+      yMm: tableY,
+      widthMm: tableW,
+      heightMm: tableH,
+      zIndex: mapFrame.zIndex + 7,
+      fontSizePt: round1(6.8 * scalePt),
+    };
+    generated.push(tableEl);
+  }
+
+  const footerEl: MetadataElement = {
+    ...createMetadataElement({
+      pageId,
+      existingElements: generated,
+      metaKind: 'footer',
+      defaultText: `${titleText}${refNum} · Bedka Xuduudka: ${metrics.boundaryAreaSqM.toLocaleString()} m² (${metrics.boundaryAreaHa} ha) · Half Buuxa: ${metrics.halfPlotsCount}`,
+    }),
+    xMm: round1(innerX),
+    yMm: footerY,
+    widthMm: round1(innerW),
+    heightMm: footerH,
+    zIndex: mapFrame.zIndex + 8,
+    fontSizePt: round1(7.5 * scalePt),
+    textAlign: 'center',
+    autoValue: false,
+    textColor: '#475569',
+    backgroundColor: '#F8FAFC',
+    borderColor: '#E2E8F0',
+    borderWidthMm: 0.2,
+  };
+  generated.push(footerEl);
+
+  return {
+    elements: generated,
+    mapFrameId: mapFrame.id,
   };
 }
 

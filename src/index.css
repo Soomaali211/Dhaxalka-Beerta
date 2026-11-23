@@ -63,7 +63,7 @@
   mask-image: linear-gradient(to right, #000 88%, transparent 100%);
 }
 
-/* Online Satellite/OSM Map Container: neutral dark canvas outside clipped Farm Boundary */
+/* Online Satellite/OSM Map Container: full unmasked basemap canvas */
 .gis-leaflet-map.leaflet-container {
   background-color: #060d18;
   background-image: none;

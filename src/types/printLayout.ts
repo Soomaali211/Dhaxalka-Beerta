@@ -34,6 +34,8 @@ export type MapFrameLayerId =
   | 'boundaries'
   | 'blocks'
   | 'plots'
+  | 'half_plots_valid'
+  | 'half_plots_other'
   | 'roads'
   | 'special_plots'
   | 'wadis'

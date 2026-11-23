@@ -22,6 +22,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  Wand2,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -37,7 +38,9 @@ import {
   ShapeKind,
 } from '../types/printLayout';
 import {
+  buildAutomaticPrintLayoutElements,
   clonePrintLayoutDocument,
+  computeInitialMapExtentForFrame,
   createBlankPrintLayoutDocument,
   createImageElement,
   createLayoutHistory,
@@ -62,7 +65,6 @@ import {
   undoLayoutHistory,
   upsertPrintLayout,
   zoomMapExtent,
-  computeInitialMapExtentForFrame,
 } from '../utils/printLayoutStorage';
 import {
   exportPrintLayoutPdf,
@@ -381,6 +383,31 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     });
   };
 
+  const handleAutoGenerateMapLayout = () => {
+    const proj = resolveProjectGisData(activeCaseId, renderContext);
+    const built = buildAutomaticPrintLayoutElements({
+      doc,
+      pageId: resolvedPageId,
+      projectId: activeCaseId,
+      savedCase: proj.savedCase,
+      subdivisionState: proj.state,
+      subdivisionResult: proj.result,
+    });
+    const otherPagesElements = doc.elements.filter((el) => el.pageId !== resolvedPageId);
+    commitDoc({
+      ...doc,
+      elements: [...otherPagesElements, ...built.elements],
+    });
+    setSelectedElementId(built.mapFrameId);
+    setActiveTool('select');
+    setOpenLeftTab(null);
+    setOpenRightTab(null);
+    onNotify(
+      'Automatic Generator Map',
+      `Khariidadda iyo xogta GIS (${built.elements.length} qaybood: Khariidad, Fure, Waqooyi, Miisaan, Tirakoob, Jadwal & Cinwaan) si toos ah ayaa loo diyaariyey.`
+    );
+  };
+
   const handleAddPage = () => {
     const nextIdx = doc.pages.length + 1;
     const newPage = {
@@ -445,8 +472,18 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
           </span>
         </div>
 
-        {/* Multi-page switcher pills */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        {/* Multi-page switcher & Automatic Generator Map button */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+          <button
+            type="button"
+            data-testid="auto-generator-map-btn"
+            onClick={handleAutoGenerateMapLayout}
+            title="Si toos ah ugu samee khariidadda, furaha, miisaanka, waqooyiga, xogta GIS & jadwalka"
+            className="px-2.5 py-1 rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] text-[10px] font-black whitespace-nowrap flex items-center gap-1 shadow-sm cursor-pointer shrink-0"
+          >
+            <Wand2 className="w-3.5 h-3.5 stroke-[2.3]" />
+            <span>Automatic Generator Map</span>
+          </button>
           {doc.pages.map((pg, idx) => (
             <button
               key={pg.id}
@@ -457,7 +494,7 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
               }}
               className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap cursor-pointer ${
                 pg.id === resolvedPageId
-                  ? 'bg-[#22c55e] text-[#060d18]'
+                  ? 'bg-[#22c55e]/20 text-[#22c55e] border border-[#22c55e]/50'
                   : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
               }`}
             >
@@ -485,9 +522,21 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
               </div>
             )}
 
-            {doc.elements.length === 0 && activeTool !== 'add_map' && (
-              <div className="mb-2 flex items-center gap-2 px-3 py-1 rounded-full bg-[#111b2e] border border-[#223250] text-[11px] text-[#a9b8d0]">
-                <span>Bog madhan · Taabo</span>
+            {pageElements.length === 0 && activeTool !== 'add_map' && (
+              <div className="mb-3 flex flex-wrap items-center justify-center gap-2 px-3.5 py-2 rounded-2xl bg-[#111b2e] border border-[#223250] text-[11px] text-[#a9b8d0] shadow-lg">
+                <span>Bog madhan ·</span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleAutoGenerateMapLayout();
+                  }}
+                  className="px-2.5 py-1 rounded-xl bg-[#22c55e] hover:bg-[#16a34a] text-[#060d18] font-black flex items-center gap-1 cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  <span>Automatic Generator Map</span>
+                </button>
+                <span>ama</span>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -498,7 +547,6 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
                 >
                   + Khariidad
                 </button>
-                <span>ama midig ka xulo</span>
               </div>
             )}
 

@@ -37,6 +37,7 @@ import { buildMultiPagePdfBytes, dataUrlToUint8Array, PdfRasterPageInput } from 
 import {
   computeScaleBarMetrics,
   getPageDimensionsMm,
+  normalizeMapLayers,
   syncLegendEntriesWithMap,
 } from './printLayoutStorage';
 import { computeUnifiedFarmMetrics } from './unifiedMetrics';
@@ -702,6 +703,173 @@ function isGeneratedPlotHalfPlot(p: GeneratedPlot): boolean {
   );
 }
 
+export interface ClassifiedHalfPlotShape {
+  id: string;
+  label: string;
+  plotId: string;
+  rect: Point2D[];
+  centerUtm: Point2D;
+}
+
+export interface ClassifiedPlotLayersResult {
+  fullPlots: GeneratedPlot[];
+  validHalfPlots: ClassifiedHalfPlotShape[];
+  otherHalfPlots: ClassifiedHalfPlotShape[];
+}
+
+function ringCentroid(ring: Point2D[]): Point2D {
+  if (!ring || ring.length === 0) return [0, 0];
+  let sx = 0;
+  let sy = 0;
+  ring.forEach((pt) => {
+    sx += pt[0];
+    sy += pt[1];
+  });
+  return [sx / ring.length, sy / ring.length];
+}
+
+/**
+ * Splits subdivision plots cleanly into:
+ * 1. `fullPlots`: standard full plots (`p.full === true`, non-excluded)
+ * 2. `validHalfPlots`: Half Plot Buuxa strictly inside the boundary (`htmlHalvesCounted` / `half_plot_valid` inscribed rect)
+ * 3. `otherHalfPlots`: Other/partial/clipped/non-qualifying half plots (uncounted `htmlHalves`, `half_plot_invalid`, `boundary_clipped` fragments)
+ */
+export function classifyPrintLayoutPlotsAndHalves(
+  result: SubdivisionComputationResult,
+  state: LandSubdivisionState
+): ClassifiedPlotLayersResult {
+  const plotsToDraw: GeneratedPlot[] =
+    result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
+      ? result.allEvaluatedPlots
+      : result.plots;
+
+  const isExcludedPlot = (plotId: string, blockId?: string): boolean => {
+    const meta = state.plotMetadata?.[plotId];
+    const bMeta = blockId ? state.blockMetadata?.[blockId] : undefined;
+    return Boolean(meta?.isExcludedFromDivision || bMeta?.isExcludedFromDivision);
+  };
+
+  const fullPlots: GeneratedPlot[] = [];
+  const validHalfPlots: ClassifiedHalfPlotShape[] = [];
+  const otherHalfPlots: ClassifiedHalfPlotShape[] = [];
+
+  const seenValidIds = new Set<string>();
+  const countedHtmlPlotIds = new Set<string>();
+  const uncountedHtmlPlotIds = new Set<string>();
+
+  // 1. Explicit counted valid half-plots inside boundary (`htmlHalvesCounted`)
+  (result.htmlHalvesCounted || []).forEach((hp) => {
+    const parentId = hp.plotId || hp.parent || hp.id;
+    if (isExcludedPlot(parentId, hp.block)) return;
+    if (!hp.rect || hp.rect.length < 3) return;
+    countedHtmlPlotIds.add(parentId);
+    if (!seenValidIds.has(hp.id)) {
+      seenValidIds.add(hp.id);
+      validHalfPlots.push({
+        id: hp.id,
+        label: hp.id,
+        plotId: parentId,
+        rect: hp.rect,
+        centerUtm: hp.centerUtm || ringCentroid(hp.rect),
+      });
+    }
+  });
+
+  // 2. Non-counted HTML half cells (`htmlHalves` where `!counted` and not completely outside block grid)
+  (result.htmlHalves || []).forEach((hp) => {
+    const parentId = hp.plotId || hp.parent || hp.id;
+    if (isExcludedPlot(parentId, hp.block)) return;
+    if (hp.counted || hp.status === 'outside') return;
+    if (!hp.rect || hp.rect.length < 3) return;
+    uncountedHtmlPlotIds.add(parentId);
+    otherHalfPlots.push({
+      id: hp.id,
+      label: hp.id,
+      plotId: parentId,
+      rect: hp.rect,
+      centerUtm: hp.centerUtm || ringCentroid(hp.rect),
+    });
+  });
+
+  // 3. Evaluate remaining plots (`allEvaluatedPlots` / `plots`)
+  plotsToDraw.forEach((p) => {
+    if (!p.rect || p.rect.length < 3) return;
+    if (isExcludedPlot(p.id, p.block) || p.specialAreaName) return;
+
+    if (p.full) {
+      fullPlots.push(p);
+      return;
+    }
+
+    const hpVal = p.halfPlotValidation || result.plotValidations?.[p.id];
+    const rel = hpVal?.boundaryRelation;
+    // Skip empty exterior candidate grid cells generated strictly outside boundary unless prebuilt
+    if (!result.isPrebuiltGeometry && rel === 'full_outside' && p.htmlStatus === 'outside') {
+      return;
+    }
+
+    const isValidHalf =
+      hpVal?.validationStatus === 'half_plot_valid' ||
+      (result.isPrebuiltGeometry && rel === 'full_inside' && isGeneratedPlotHalfPlot(p));
+
+    const hasInlineCountedHtml = Boolean(p.htmlHalves?.some((h) => h.counted));
+
+    if (isValidHalf) {
+      // Avoid duplicating if inline `p.htmlHalves` already emitted the exact counted half-plot cell
+      if (!hasInlineCountedHtml) {
+        const useInscribed =
+          !result.isPrebuiltGeometry &&
+          hpVal?.inscribedHalfPlotRectUtm &&
+          hpVal.inscribedHalfPlotRectUtm.length >= 3;
+        const targetRect = useInscribed ? hpVal!.inscribedHalfPlotRectUtm! : p.rect;
+        const targetId = useInscribed ? `${p.id}-HV` : p.id;
+        if (!seenValidIds.has(targetId)) {
+          seenValidIds.add(targetId);
+          validHalfPlots.push({
+            id: targetId,
+            label: p.no ? `P${p.no}-H` : p.id,
+            plotId: p.id,
+            rect: targetRect,
+            centerUtm: ringCentroid(targetRect),
+          });
+        }
+        // If valid half plot was inscribed inside a larger boundary-clipped parent plot and no uncounted htmlHalves exist, show parent remainder in otherHalfPlots
+        if (useInscribed && !uncountedHtmlPlotIds.has(p.id) && rel === 'boundary_clipped') {
+          otherHalfPlots.push({
+            id: `${p.id}-REM`,
+            label: p.no ? `P${p.no}*` : p.id,
+            plotId: p.id,
+            rect: p.rect,
+            centerUtm: p.centerUtm || ringCentroid(p.rect),
+          });
+        }
+      }
+      return;
+    }
+
+    // All other partial/invalid/clipped half-plots that didn't already get emitted from `htmlHalves`
+    if (!uncountedHtmlPlotIds.has(p.id) && !countedHtmlPlotIds.has(p.id) && isGeneratedPlotHalfPlot(p)) {
+      otherHalfPlots.push({
+        id: p.id,
+        label: p.no ? `P${p.no}*` : p.id,
+        plotId: p.id,
+        rect: p.rect,
+        centerUtm: p.centerUtm || ringCentroid(p.rect),
+      });
+    } else if (!p.full && !uncountedHtmlPlotIds.has(p.id) && !countedHtmlPlotIds.has(p.id) && result.isPrebuiltGeometry) {
+      otherHalfPlots.push({
+        id: p.id,
+        label: p.no ? `P${p.no}*` : p.id,
+        plotId: p.id,
+        rect: p.rect,
+        centerUtm: p.centerUtm || ringCentroid(p.rect),
+      });
+    }
+  });
+
+  return { fullPlots, validHalfPlots, otherHalfPlots };
+}
+
 function getClippedPolygonRings(
   ringUtm: Point2D[],
   shouldClip: boolean,
@@ -838,25 +1006,45 @@ function renderMapFrameSvg(
     roads: Boolean(frame.boundaryClipping?.roads),
   };
 
-  const sortedLayers = [...frame.layers]
+  const normalizedLayers = normalizeMapLayers(frame.layers);
+  const sortedLayers = [...normalizedLayers]
     .filter((l) => l.visible)
     .sort((a, b) => a.order - b.order);
 
   const layerById = Object.fromEntries(sortedLayers.map((l) => [l.id, l]));
+  const classifiedPlots = classifyPrintLayoutPlotsAndHalves(result, state);
+
+  const hasRasterBasemap = frame.basemap !== 'none' && frame.basemap !== 'offline_vector';
+  const boundaryLayerCfg = layerById['boundaries'];
+  const boundaryRingsForDraw =
+    boundaryClipCtx && boundaryClipCtx.ringsUtm.length > 1
+      ? boundaryClipCtx.ringsUtm
+      : [result.bring];
+
+  // Count valid half-plots per block for partial block subtitles
+  const validHalfCountByBlock = new Map<string, number>();
+  (result.htmlHalvesCounted || []).forEach((hp) => {
+    const bKey = hp.block || '';
+    if (bKey) validHalfCountByBlock.set(bKey, (validHalfCountByBlock.get(bKey) || 0) + 1);
+  });
 
   for (const layer of sortedLayers) {
     const op = layer.opacity ?? 1;
     if (layer.id === 'boundaries' && result.bring.length >= 3) {
-      const boundaryRings =
-        boundaryClipCtx && boundaryClipCtx.ringsUtm.length > 1
-          ? boundaryClipCtx.ringsUtm
-          : [result.bring];
-      boundaryRings.forEach((bRing) => {
-        if (bRing.length < 3) return;
-        parts.push(
-          `<polygon points="${buildPolygonPoints(bRing, toMm)}" fill="${escapeXml(layer.fillColor || 'none')}" fill-opacity="${op}" stroke="${escapeXml(layer.strokeColor || '#E31A1C')}" stroke-width="${layer.strokeWidth ?? 0.65}" stroke-opacity="${op}"/>`
-        );
-      });
+      const effectiveBoundaryFill =
+        layer.fillColor && layer.fillColor !== 'transparent'
+          ? hasRasterBasemap && layer.fillColor.toUpperCase() === '#E2E8F0'
+            ? 'none'
+            : layer.fillColor
+          : 'none';
+      if (effectiveBoundaryFill !== 'none') {
+        boundaryRingsForDraw.forEach((bRing) => {
+          if (bRing.length < 3) return;
+          parts.push(
+            `<polygon data-layer="boundary-fill" points="${buildPolygonPoints(bRing, toMm)}" fill="${escapeXml(effectiveBoundaryFill)}" fill-opacity="${(op * 0.92).toFixed(2)}" stroke="none"/>`
+          );
+        });
+      }
     } else if (layer.id === 'roads') {
       parts.push(`<g opacity="${op}">`);
       // Render uploaded road polylines / road polygons
@@ -867,7 +1055,7 @@ function renderMapFrameSvg(
           ringsToDraw.forEach((ring) => {
             if (ring.length < 3) return;
             parts.push(
-              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(layer.fillColor || '#E2E8F0')}" fill-opacity="0.45" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.2, layer.strokeWidth ?? 0.35)}"/>`
+              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(layer.fillColor || '#E2E8F0')}" fill-opacity="0.72" stroke="${escapeXml(layer.strokeColor || '#CBD5E1')}" stroke-width="${Math.max(0.15, layer.strokeWidth ?? 0.25)}"/>`
             );
           });
         } else if (rd.coords.length >= 2) {
@@ -876,7 +1064,7 @@ function renderMapFrameSvg(
           segsToDraw.forEach((seg) => {
             if (seg.length < 2) return;
             parts.push(
-              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#64748B')}" stroke-width="${Math.max(0.4, (layer.strokeWidth ?? 0.35) * 1.8)}" stroke-linecap="round" stroke-linejoin="round"/>`
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(layer.strokeColor || '#CBD5E1')}" stroke-width="${Math.max(0.4, (layer.strokeWidth ?? 0.25) * 1.8)}" stroke-linecap="round" stroke-linejoin="round"/>`
             );
           });
         }
@@ -885,13 +1073,13 @@ function renderMapFrameSvg(
       if (result.roads && result.roads.length > 0) {
         result.roads.forEach((rd) => {
           if (!rd.ringUtm || rd.ringUtm.length < 3) return;
-          const roadFill = rd.isSpecial ? '#F59E0B' : layer.fillColor || '#E2E8F0';
-          const roadStroke = rd.isSpecial ? '#B45309' : layer.strokeColor || '#94A3B8';
+          const roadFill = rd.isSpecial ? '#FED7AA' : layer.fillColor || '#E2E8F0';
+          const roadStroke = rd.isSpecial ? '#F59E0B' : layer.strokeColor || '#CBD5E1';
           const ringsToDraw = getClippedPolygonRings(rd.ringUtm, clipCfg.roads, boundaryClipCtx);
           ringsToDraw.forEach((ring) => {
             if (ring.length < 3) return;
             parts.push(
-              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(roadFill)}" fill-opacity="${rd.isSpecial ? 0.55 : 0.4}" stroke="${escapeXml(roadStroke)}" stroke-width="${rd.isSpecial ? 0.35 : 0.15}"/>`
+              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(roadFill)}" fill-opacity="${rd.isSpecial ? 0.92 : 0.72}" stroke="${escapeXml(roadStroke)}" stroke-width="${rd.isSpecial ? 0.28 : 0.12}"/>`
             );
           });
         });
@@ -924,13 +1112,13 @@ function renderMapFrameSvg(
           const maxV = 250;
           const p1: Point2D = [mid[0] + vDir[0] * minV, mid[1] + vDir[1] * minV];
           const p2: Point2D = [mid[0] + vDir[0] * maxV, mid[1] + vDir[1] * maxV];
-          const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
+          const roadColor = special ? '#FED7AA' : layer.fillColor || '#E2E8F0';
           const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rU) * scale));
           const segsToDraw = getClippedPolylines([p1, p2], clipCfg.roads, boundaryClipCtx);
           segsToDraw.forEach((seg) => {
             if (seg.length < 2) return;
             parts.push(
-              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.9 : 0.72}" stroke-width="${strokeW.toFixed(2)}"/>`
             );
           });
         });
@@ -948,13 +1136,13 @@ function renderMapFrameSvg(
           const mid: Point2D = [(refA[0] + refB[0]) / 2, (refA[1] + refB[1]) / 2];
           const p1: Point2D = [mid[0] - uDir[0] * 250, mid[1] - uDir[1] * 250];
           const p2: Point2D = [mid[0] + uDir[0] * 250, mid[1] + uDir[1] * 250];
-          const roadColor = special ? '#D97706' : layer.fillColor || '#E2E8F0';
+          const roadColor = special ? '#FED7AA' : layer.fillColor || '#E2E8F0';
           const strokeW = Math.max(0.45, ((special ? special.widthM : result.params.rV) * scale));
           const segsToDraw = getClippedPolylines([p1, p2], clipCfg.roads, boundaryClipCtx);
           segsToDraw.forEach((seg) => {
             if (seg.length < 2) return;
             parts.push(
-              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.55 : 0.4}" stroke-width="${strokeW.toFixed(2)}"/>`
+              `<polyline points="${buildPolylinePoints(seg, toMm)}" fill="none" stroke="${escapeXml(roadColor)}" stroke-opacity="${special ? 0.9 : 0.72}" stroke-width="${strokeW.toFixed(2)}"/>`
             );
           });
         });
@@ -962,52 +1150,72 @@ function renderMapFrameSvg(
       parts.push(`</g>`);
     } else if (layer.id === 'blocks') {
       parts.push(`<g opacity="${op}">`);
+      const useCadPaletteStroke = !layer.strokeColor || layer.strokeColor.toUpperCase() === '#1D4ED8';
       result.blocks.forEach((blk) => {
         if (blk.id === '__IMPORTED_PLOTS__' || blk.rect.length < 3) return;
         const isExcl = Boolean(state.blockMetadata?.[blk.id]?.isExcludedFromDivision);
-        const fillCol =
+        const customFill =
           isExcl && state.blockMetadata?.[blk.id]?.excludedColorHex
             ? state.blockMetadata[blk.id].excludedColorHex!
-            : layer.fillColor || '#DCFCE7';
+            : layer.fillColor && layer.fillColor !== 'transparent'
+            ? layer.fillColor
+            : 'none';
+        const blkStroke = blk.isSample
+          ? '#D97706'
+          : !blk.complete && useCadPaletteStroke
+          ? '#B91C1C'
+          : layer.strokeColor || '#1D4ED8';
+        const baseSw = layer.strokeWidth ?? 0.42;
+        const blkSw = blk.isSample ? +(baseSw * 1.35).toFixed(2) : baseSw;
+        const dashAttr = !blk.complete && !blk.isSample ? ' stroke-dasharray="1.6 1.0"' : '';
+        const fillOpacityAttr = customFill === 'none' ? '' : ' fill-opacity="0.35"';
         const ringsToDraw = getClippedPolygonRings(blk.rect, clipCfg.blocks, boundaryClipCtx);
         ringsToDraw.forEach((ring) => {
           if (ring.length < 3) return;
           parts.push(
-            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fillCol)}" fill-opacity="0.35" stroke="${escapeXml(layer.strokeColor || '#0F172A')}" stroke-width="${layer.strokeWidth ?? 0.45}"/>`
+            `<polygon data-layer="blocks" points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(customFill)}"${fillOpacityAttr} stroke="${escapeXml(blkStroke)}" stroke-width="${blkSw}"${dashAttr}/>`
           );
         });
       });
       parts.push(`</g>`);
     } else if (layer.id === 'plots') {
-      const plotsToDraw: GeneratedPlot[] =
-        result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
-          ? result.allEvaluatedPlots
-          : result.plots;
       parts.push(`<g opacity="${op}">`);
-      plotsToDraw.forEach((p) => {
-        if (p.rect.length < 3) return;
-        const meta = state.plotMetadata?.[p.id];
-        if (meta?.isExcludedFromDivision) return; // drawn in special_plots layer
-        const isHalf = isGeneratedPlotHalfPlot(p);
-        const shouldClipPlot = isHalf ? clipCfg.halfPlots : clipCfg.plots;
-        const fill = isHalf ? '#FEF08A' : layer.fillColor || '#FFFFFF';
-        const stroke = isHalf ? '#CA8A04' : layer.strokeColor || '#1E293B';
-        const ringsToDraw = getClippedPolygonRings(p.rect, shouldClipPlot, boundaryClipCtx);
+      classifiedPlots.fullPlots.forEach((p) => {
+        const fill = layer.fillColor || '#FFFFFF';
+        const stroke = layer.strokeColor || '#475569';
+        const ringsToDraw = getClippedPolygonRings(p.rect, clipCfg.plots, boundaryClipCtx);
         ringsToDraw.forEach((ring) => {
           if (ring.length < 3) return;
           parts.push(
-            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.72" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.25}"/>`
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.96" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.22}"/>`
           );
         });
       });
-      // Valid counted HTML half-plots (controlled independently by clipCfg.halfPlots)
-      (result.htmlHalvesCounted || []).forEach((hp) => {
-        if (hp.rect.length < 3) return;
+      parts.push(`</g>`);
+    } else if (layer.id === 'half_plots_other') {
+      parts.push(`<g opacity="${op}">`);
+      const fill = layer.fillColor || '#FECACA';
+      const stroke = layer.strokeColor || '#DC2626';
+      classifiedPlots.otherHalfPlots.forEach((hp) => {
         const ringsToDraw = getClippedPolygonRings(hp.rect, clipCfg.halfPlots, boundaryClipCtx);
         ringsToDraw.forEach((ring) => {
           if (ring.length < 3) return;
           parts.push(
-            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="#FDE047" fill-opacity="0.55" stroke="#A16207" stroke-width="0.22" stroke-dasharray="0.6 0.4"/>`
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.88" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.26}" stroke-dasharray="0.7 0.45"/>`
+          );
+        });
+      });
+      parts.push(`</g>`);
+    } else if (layer.id === 'half_plots_valid') {
+      parts.push(`<g opacity="${op}">`);
+      const fill = layer.fillColor || '#CCFBF1';
+      const stroke = layer.strokeColor || '#0F766E';
+      classifiedPlots.validHalfPlots.forEach((hp) => {
+        const ringsToDraw = getClippedPolygonRings(hp.rect, clipCfg.halfPlots, boundaryClipCtx);
+        ringsToDraw.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fill)}" fill-opacity="0.94" stroke="${escapeXml(stroke)}" stroke-width="${layer.strokeWidth ?? 0.3}"/>`
           );
         });
       });
@@ -1090,6 +1298,17 @@ function renderMapFrameSvg(
     }
   }
 
+  // Crisp dashed red Farm Boundary outline drawn above ground/roads/blocks so perimeter stays clear
+  if (boundaryLayerCfg && result.bring.length >= 3) {
+    const bOp = boundaryLayerCfg.opacity ?? 1;
+    boundaryRingsForDraw.forEach((bRing) => {
+      if (bRing.length < 3) return;
+      parts.push(
+        `<polygon data-layer="boundary-stroke" points="${buildPolygonPoints(bRing, toMm)}" fill="none" stroke="${escapeXml(boundaryLayerCfg.strokeColor || '#B91C1C')}" stroke-width="${boundaryLayerCfg.strokeWidth ?? 0.55}" stroke-dasharray="1.8 1.2" stroke-opacity="${bOp}"/>`
+      );
+    });
+  }
+
   // 4. Vector Map Labels (Block IDs, Plot IDs, Other Labels)
   const lbl = frame.labels;
   const anchor =
@@ -1098,6 +1317,8 @@ function renderMapFrameSvg(
   const plotFontMm = Math.max(0.8, (lbl.plotFontSizePx || 5.5) * 0.25);
 
   if (lbl.showBlockIds && layerById['blocks']) {
+    const customLabelColor =
+      lbl.textColor && lbl.textColor.toUpperCase() !== '#0F172A' ? lbl.textColor : null;
     result.blocks.forEach((blk) => {
       if (blk.id === '__IMPORTED_PLOTS__' || blk.rect.length < 3) return;
       const preferredPos =
@@ -1111,37 +1332,83 @@ function renderMapFrameSvg(
       }
       if (!posUtm) return;
       const [lx, ly] = toMm(posUtm);
+      const blkTextFill = customLabelColor || (!blk.complete ? '#991B1B' : '#1E3A8A');
+      const halfInBlk =
+        validHalfCountByBlock.get(blk.id) ?? blk.validHalfPlotsInBlock ?? 0;
+      const showPartialSubtitle = !blk.complete && lbl.showOtherLabels;
+      const titleY = showPartialSubtitle ? ly - blockFontMm * 0.42 : ly;
       parts.push(
-        `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${blockFontMm.toFixed(2)}" font-weight="800" fill="${escapeXml(lbl.textColor)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.45" paint-order="stroke">${escapeXml(blk.id)}</text>`
+        `<text x="${lx.toFixed(2)}" y="${titleY.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${blockFontMm.toFixed(2)}" font-weight="800" fill="${escapeXml(blkTextFill)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.45" paint-order="stroke">${escapeXml(blk.id)}</text>`
       );
+      if (showPartialSubtitle) {
+        const subParts = [`${blk.nf} ${blk.nf === 1 ? 'plot' : 'plots'}`];
+        if (halfInBlk > 0) subParts.push(`${halfInBlk} half`);
+        parts.push(
+          `<text x="${lx.toFixed(2)}" y="${(ly + blockFontMm * 0.56).toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${(blockFontMm * 0.68).toFixed(2)}" font-weight="600" fill="#B91C1C" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.32" paint-order="stroke">${escapeXml(subParts.join(' + '))}</text>`
+        );
+      }
     });
   }
 
-  if (lbl.showPlotIds && layerById['plots']) {
-    const plotsToLabel =
-      result.allEvaluatedPlots && result.allEvaluatedPlots.length > 0
-        ? result.allEvaluatedPlots
-        : result.plots;
-    plotsToLabel.forEach((p) => {
-      if (p.rect.length < 3) return;
-      const isHalf = isGeneratedPlotHalfPlot(p);
-      const shouldClipThisPlot = isHalf ? clipCfg.halfPlots : clipCfg.plots;
-      const preferredPos =
-        lbl.placement === 'centroid'
-          ? p.centerUtm
-          : getLabelPosForRect(p.rect, lbl.placement);
-      let posUtm: Point2D | null = preferredPos;
-      if (shouldClipThisPlot && boundaryClipCtx) {
-        const clippedRings = clipPolygonRingToBoundaryUtm(p.rect, boundaryClipCtx);
-        posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
-      }
-      if (!posUtm) return;
-      const [lx, ly] = toMm(posUtm);
-      const shortPlotLabel = p.no ? `P${p.no}` : p.id;
-      parts.push(
-        `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${plotFontMm.toFixed(2)}" font-weight="600" fill="${escapeXml(lbl.textColor)}" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.28" paint-order="stroke">${escapeXml(shortPlotLabel)}</text>`
-      );
-    });
+  if (lbl.showPlotIds) {
+    if (layerById['plots']) {
+      classifiedPlots.fullPlots.forEach((p) => {
+        if (p.rect.length < 3) return;
+        const preferredPos =
+          lbl.placement === 'centroid'
+            ? p.centerUtm
+            : getLabelPosForRect(p.rect, lbl.placement);
+        let posUtm: Point2D | null = preferredPos;
+        if (clipCfg.plots && boundaryClipCtx) {
+          const clippedRings = clipPolygonRingToBoundaryUtm(p.rect, boundaryClipCtx);
+          posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
+        }
+        if (!posUtm) return;
+        const [lx, ly] = toMm(posUtm);
+        const shortPlotLabel = p.no ? `P${p.no}` : p.id;
+        parts.push(
+          `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${plotFontMm.toFixed(2)}" font-weight="600" fill="#1E293B" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.28" paint-order="stroke">${escapeXml(shortPlotLabel)}</text>`
+        );
+      });
+    }
+    if (layerById['half_plots_valid']) {
+      classifiedPlots.validHalfPlots.forEach((hp) => {
+        if (hp.rect.length < 3) return;
+        const preferredPos =
+          lbl.placement === 'centroid'
+            ? hp.centerUtm
+            : getLabelPosForRect(hp.rect, lbl.placement);
+        let posUtm: Point2D | null = preferredPos;
+        if (clipCfg.halfPlots && boundaryClipCtx) {
+          const clippedRings = clipPolygonRingToBoundaryUtm(hp.rect, boundaryClipCtx);
+          posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
+        }
+        if (!posUtm) return;
+        const [lx, ly] = toMm(posUtm);
+        parts.push(
+          `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${(plotFontMm * 0.9).toFixed(2)}" font-weight="700" fill="#0F766E" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.25" paint-order="stroke">${escapeXml(hp.label)}</text>`
+        );
+      });
+    }
+    if (layerById['half_plots_other']) {
+      classifiedPlots.otherHalfPlots.forEach((hp) => {
+        if (hp.rect.length < 3) return;
+        const preferredPos =
+          lbl.placement === 'centroid'
+            ? hp.centerUtm
+            : getLabelPosForRect(hp.rect, lbl.placement);
+        let posUtm: Point2D | null = preferredPos;
+        if (clipCfg.halfPlots && boundaryClipCtx) {
+          const clippedRings = clipPolygonRingToBoundaryUtm(hp.rect, boundaryClipCtx);
+          posUtm = findSafeClippedLabelPointUtm(clippedRings, preferredPos, boundaryClipCtx);
+        }
+        if (!posUtm) return;
+        const [lx, ly] = toMm(posUtm);
+        parts.push(
+          `<text x="${lx.toFixed(2)}" y="${ly.toFixed(2)}" text-anchor="${anchor}" dominant-baseline="central" font-family="${escapeXml(lbl.fontFamily)}, sans-serif" font-size="${(plotFontMm * 0.85).toFixed(2)}" font-weight="600" fill="#991B1B" stroke="${escapeXml(lbl.haloColor)}" stroke-width="0.25" paint-order="stroke">${escapeXml(hp.label)}</text>`
+        );
+      });
+    }
   }
 
   if (lbl.showOtherLabels) {
@@ -1227,11 +1494,14 @@ function renderLegendSvg(
   if (el.showCounts && linkedMap) {
     const proj = resolveProjectGisData(linkedMap.projectId, context);
     if (proj.result) {
+      const classified = classifyPrintLayoutPlotsAndHalves(proj.result, proj.state);
       countsMap.boundaries = proj.result.bring.length >= 3 ? 1 : 0;
       countsMap.blocks = proj.result.blocks.filter((b) => b.id !== '__IMPORTED_PLOTS__').length;
-      countsMap.plots = proj.result.plots.length;
+      countsMap.plots = classified.fullPlots.length;
+      countsMap.half_plots_valid = classified.validHalfPlots.length;
+      countsMap.half_plots_other = classified.otherHalfPlots.length;
       countsMap.wadis = (proj.state.wadiItems?.length || 0) + (proj.state.prebuiltSubdivision?.wadiLinesLonLat?.length || 0);
-      countsMap.roads = (proj.state.roadItems?.length || 0) + (proj.state.specialRoads?.length || 0);
+      countsMap.roads = (proj.state.roadItems?.length || 0) + (proj.state.specialRoads?.length || 0) + (proj.result.roads?.length || 0);
       countsMap.special_plots = Object.values(proj.state.plotMetadata || {}).filter((m) => m.isExcludedFromDivision).length;
       countsMap.extra_layers = proj.state.extraOverlayLayers?.length || 0;
     }
@@ -1285,6 +1555,10 @@ function renderLegendSvg(
     } else if (item.symbolType === 'point') {
       lines.push(
         `<circle cx="${(ix + 2.6).toFixed(2)}" cy="${(iy + 1.5).toFixed(2)}" r="1.4" fill="${escapeXml(item.color)}" stroke="${escapeXml(item.strokeColor)}" stroke-width="0.25"/>`
+      );
+    } else if (item.symbolType === 'hatch' || item.layerKey === 'half_plots_other') {
+      lines.push(
+        `<rect x="${ix.toFixed(2)}" y="${iy.toFixed(2)}" width="5.2" height="3.2" fill="${escapeXml(item.color)}" stroke="${escapeXml(item.strokeColor)}" stroke-width="0.32" stroke-dasharray="1.1 0.65" rx="0.3"/>`
       );
     } else {
       lines.push(
@@ -1458,11 +1732,18 @@ function renderStatsSvg(
   const proj = resolveProjectGisData(linkedMap?.projectId || context.activeCaseId, context);
   const metrics = computeUnifiedFarmMetrics(proj.state, proj.result, Boolean(proj.result));
   const params = proj.result?.params || proj.state.params;
+  const classifiedStats = proj.result
+    ? classifyPrintLayoutPlotsAndHalves(proj.result, proj.state)
+    : null;
+  const otherHalfCount = classifiedStats?.otherHalfPlots.length ?? 0;
 
   const labelsMap: Record<GisStatKey, { label: string; val: string }> = {
     total_blocks: { label: 'Tirada Blocks', val: String(metrics.blocksCount) },
     total_plots: { label: 'Plots Buuxa', val: String(metrics.fullPlotsCount) },
-    half_plots: { label: 'Half-Plots', val: String(metrics.halfPlotsCount) },
+    half_plots: {
+      label: 'Half Buuxa (Gudaha)',
+      val: otherHalfCount > 0 ? `${metrics.halfPlotsCount} (+${otherHalfCount} kale)` : String(metrics.halfPlotsCount),
+    },
     boundary_area: {
       label: 'Bedka Xuduudka',
       val: `${metrics.boundaryAreaSqM.toLocaleString()} m² (${metrics.boundaryAreaHa} ha)`,
@@ -1501,21 +1782,27 @@ function renderStatsSvg(
   );
 
   const rowStartY = y + pad + fontMm * 2.5;
-  const rowStep = Math.max(3.8, fontMm * 1.65);
-  const statLabelFont: SvgFontSpec = { fontSizeMm: fontMm, fontFamily: el.fontFamily, fontWeight: '400' };
-  const statValFont: SvgFontSpec = { fontSizeMm: fontMm, fontFamily: 'JetBrains Mono, monospace', fontWeight: '700' };
+  const defaultRowStep = Math.max(3.6, fontMm * 1.55);
+  const availRowsH = Math.max(8, h - (rowStartY - y) - 1.2);
+  const adaptiveStep =
+    el.selectedStatKeys.length > 1
+      ? Math.min(defaultRowStep, Math.max(3.1, availRowsH / el.selectedStatKeys.length))
+      : defaultRowStep;
+  const effectiveFontMm = Math.min(fontMm, adaptiveStep * 0.65);
+  const statLabelFont: SvgFontSpec = { fontSizeMm: effectiveFontMm, fontFamily: el.fontFamily, fontWeight: '400' };
+  const statValFont: SvgFontSpec = { fontSizeMm: effectiveFontMm, fontFamily: 'JetBrains Mono, monospace', fontWeight: '700' };
 
   el.selectedStatKeys.forEach((key, idx) => {
-    const ry = rowStartY + idx * rowStep;
-    if (ry + 1.5 > y + h) return;
+    const ry = rowStartY + idx * adaptiveStep;
+    if (ry + 1.0 > y + h) return;
     const item = labelsMap[key];
     if (!item) return;
     const valW = measureTextWidthMm(item.val, statValFont);
     const labelMaxW = Math.max(8, w - pad * 2 - valW - 2.4);
     const safeLabel = truncateTextToWidthMm(item.label, labelMaxW, statLabelFont);
     parts.push(
-      `<text x="${(x + pad).toFixed(2)}" y="${ry.toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${fontMm.toFixed(2)}" fill="#475569">${escapeXml(safeLabel)}</text>` +
-        `<text x="${(x + w - pad).toFixed(2)}" y="${ry.toFixed(2)}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="${fontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.textColor)}">${escapeXml(item.val)}</text>`
+      `<text x="${(x + pad).toFixed(2)}" y="${ry.toFixed(2)}" font-family="${escapeXml(el.fontFamily)}, sans-serif" font-size="${effectiveFontMm.toFixed(2)}" fill="#475569">${escapeXml(safeLabel)}</text>` +
+        `<text x="${(x + w - pad).toFixed(2)}" y="${ry.toFixed(2)}" text-anchor="end" font-family="JetBrains Mono, monospace" font-size="${effectiveFontMm.toFixed(2)}" font-weight="700" fill="${escapeXml(el.textColor)}">${escapeXml(item.val)}</text>`
     );
   });
 
