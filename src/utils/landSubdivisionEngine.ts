@@ -1769,7 +1769,12 @@ export function computeLandSubdivision(
   prebuiltSubdivision?: PrebuiltGeoJsonSubdivision | null,
   specialAreaItems?: ParsedGeoItem[]
 ): SubdivisionComputationResult | null {
-  if (prebuiltSubdivision && prebuiltSubdivision.plots.length > 0) {
+  if (
+    prebuiltSubdivision &&
+    (prebuiltSubdivision.plots.length > 0 ||
+      prebuiltSubdivision.blocks.length > 0 ||
+      (prebuiltSubdivision.boundaryRingLonLat?.length || 0) >= 3)
+  ) {
     return computePrebuiltSubdivisionResult(prebuiltSubdivision, p);
   }
 
@@ -6345,14 +6350,26 @@ export function buildGeoJsonCollections(
   };
 }
 
-function writeDbf(
+export function writeDbf(
   fields: { name: string; type: 'C' | 'N'; len: number; dec?: number }[],
   rows: (string | number | undefined)[][]
 ): Uint8Array {
   const enc = new TextEncoder();
-  const nf = fields.length;
+  const seenNames = new Set<string>();
+  const normalizedFields = fields.map((f, idx) => {
+    const cleanBase = f.name.replace(/[^\x20-\x7E]/g, '_').trim() || `F${idx + 1}`;
+    let candidate = cleanBase.slice(0, 10);
+    let suffix = 1;
+    while (seenNames.has(candidate.toUpperCase())) {
+      const sfx = `_${suffix++}`;
+      candidate = `${cleanBase.slice(0, Math.max(1, 10 - sfx.length))}${sfx}`;
+    }
+    seenNames.add(candidate.toUpperCase());
+    return { ...f, name: candidate };
+  });
+  const nf = normalizedFields.length;
   const hl = 32 + 32 * nf + 1;
-  const rl = 1 + fields.reduce((a, f) => a + f.len, 0);
+  const rl = 1 + normalizedFields.reduce((a, f) => a + f.len, 0);
   const buf = new Uint8Array(hl + rl * rows.length + 1);
   const dv = new DataView(buf.buffer);
   const d = new Date();
@@ -6365,7 +6382,7 @@ function writeDbf(
   dv.setUint16(8, hl, true);
   dv.setUint16(10, rl, true);
 
-  fields.forEach((f, i) => {
+  normalizedFields.forEach((f, i) => {
     const o = 32 + 32 * i;
     enc.encode(f.name.slice(0, 10)).forEach((b, k) => {
       buf[o + k] = b;
@@ -6380,11 +6397,12 @@ function writeDbf(
     let o = hl + ri * rl;
     buf[o] = 0x20;
     o++;
-    fields.forEach((f, i) => {
+    normalizedFields.forEach((f, i) => {
       const v = row[i];
       let bytes: Uint8Array;
       if (f.type === 'N') {
-        const s = (v == null ? '' : Number(v).toFixed(f.dec || 0))
+        const numVal = Number(v);
+        const s = (v == null || !Number.isFinite(numVal) ? '' : numVal.toFixed(f.dec || 0))
           .padStart(f.len, ' ')
           .slice(-f.len);
         bytes = enc.encode(s);
@@ -6403,7 +6421,7 @@ function writeDbf(
   return buf;
 }
 
-function writeShpAndShx(rings: Point2D[][]): { shp: Uint8Array; shx: Uint8Array } {
+export function writeShpAndShx(rings: Point2D[][]): { shp: Uint8Array; shx: Uint8Array } {
   const recs = rings.map((rg) => {
     const r = rg.slice();
     if (r[0][0] !== r[r.length - 1][0] || r[0][1] !== r[r.length - 1][1]) {
@@ -6482,7 +6500,119 @@ function writeShpAndShx(rings: Point2D[][]): { shp: Uint8Array; shx: Uint8Array 
   return { shp: new Uint8Array(sb), shx: new Uint8Array(xb) };
 }
 
-const PRJ_WGS84 =
+export function writePolylineShpAndShx(lines: Point2D[][]): { shp: Uint8Array; shx: Uint8Array } {
+  const recs = lines.filter((l) => l.length >= 2);
+  let total = 100;
+  const bbox: [number, number, number, number] = [1e18, 1e18, -1e18, -1e18];
+  recs.forEach((r) => {
+    total += 8 + 44 + 4 + 16 * r.length;
+    r.forEach((q) => {
+      bbox[0] = Math.min(bbox[0], q[0]);
+      bbox[1] = Math.min(bbox[1], q[1]);
+      bbox[2] = Math.max(bbox[2], q[0]);
+      bbox[3] = Math.max(bbox[3], q[1]);
+    });
+  });
+
+  const sb = new ArrayBuffer(total);
+  const sv = new DataView(sb);
+  const xb = new ArrayBuffer(100 + 8 * recs.length);
+  const xv = new DataView(xb);
+
+  [
+    [sv, total] as const,
+    [xv, 100 + 8 * recs.length] as const,
+  ].forEach(([v, byteLen]) => {
+    v.setInt32(0, 9994);
+    v.setInt32(24, byteLen / 2);
+    v.setInt32(28, 1000, true);
+    v.setInt32(32, 3, true);
+    v.setFloat64(36, bbox[0], true);
+    v.setFloat64(44, bbox[1], true);
+    v.setFloat64(52, bbox[2], true);
+    v.setFloat64(60, bbox[3], true);
+  });
+
+  let o = 100;
+  recs.forEach((r, i) => {
+    const cl = 44 + 4 + 16 * r.length;
+    const bx: [number, number, number, number] = [1e18, 1e18, -1e18, -1e18];
+    r.forEach((q) => {
+      bx[0] = Math.min(bx[0], q[0]);
+      bx[1] = Math.min(bx[1], q[1]);
+      bx[2] = Math.max(bx[2], q[0]);
+      bx[3] = Math.max(bx[3], q[1]);
+    });
+    xv.setInt32(100 + 8 * i, o / 2);
+    xv.setInt32(104 + 8 * i, cl / 2);
+    sv.setInt32(o, i + 1);
+    sv.setInt32(o + 4, cl / 2);
+    o += 8;
+    sv.setInt32(o, 3, true);
+    sv.setFloat64(o + 4, bx[0], true);
+    sv.setFloat64(o + 12, bx[1], true);
+    sv.setFloat64(o + 20, bx[2], true);
+    sv.setFloat64(o + 28, bx[3], true);
+    sv.setInt32(o + 36, 1, true);
+    sv.setInt32(o + 40, r.length, true);
+    sv.setInt32(o + 44, 0, true);
+    o += 48;
+    r.forEach((q) => {
+      sv.setFloat64(o, q[0], true);
+      sv.setFloat64(o + 8, q[1], true);
+      o += 16;
+    });
+  });
+
+  return { shp: new Uint8Array(sb), shx: new Uint8Array(xb) };
+}
+
+export function writePointShpAndShx(points: Point2D[]): { shp: Uint8Array; shx: Uint8Array } {
+  const total = 100 + points.length * (8 + 20);
+  const bbox: [number, number, number, number] = [1e18, 1e18, -1e18, -1e18];
+  points.forEach((q) => {
+    bbox[0] = Math.min(bbox[0], q[0]);
+    bbox[1] = Math.min(bbox[1], q[1]);
+    bbox[2] = Math.max(bbox[2], q[0]);
+    bbox[3] = Math.max(bbox[3], q[1]);
+  });
+
+  const sb = new ArrayBuffer(total);
+  const sv = new DataView(sb);
+  const xb = new ArrayBuffer(100 + 8 * points.length);
+  const xv = new DataView(xb);
+
+  [
+    [sv, total] as const,
+    [xv, 100 + 8 * points.length] as const,
+  ].forEach(([v, byteLen]) => {
+    v.setInt32(0, 9994);
+    v.setInt32(24, byteLen / 2);
+    v.setInt32(28, 1000, true);
+    v.setInt32(32, 1, true);
+    v.setFloat64(36, bbox[0], true);
+    v.setFloat64(44, bbox[1], true);
+    v.setFloat64(52, bbox[2], true);
+    v.setFloat64(60, bbox[3], true);
+  });
+
+  let o = 100;
+  points.forEach((q, i) => {
+    xv.setInt32(100 + 8 * i, o / 2);
+    xv.setInt32(104 + 8 * i, 10);
+    sv.setInt32(o, i + 1);
+    sv.setInt32(o + 4, 10);
+    o += 8;
+    sv.setInt32(o, 1, true);
+    sv.setFloat64(o + 4, q[0], true);
+    sv.setFloat64(o + 12, q[1], true);
+    o += 20;
+  });
+
+  return { shp: new Uint8Array(sb), shx: new Uint8Array(xb) };
+}
+
+export const PRJ_WGS84 =
   'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
 
 function buildUtmPrj(r: SubdivisionComputationResult): string {
@@ -6765,7 +6895,7 @@ export function buildPlotRegisterCSV(
   return '\uFEFF' + rows.join('\n');
 }
 
-function triggerBrowserDownload(filename: string, blob: Blob) {
+export function triggerBrowserDownload(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

@@ -6,6 +6,7 @@ import {
   EstateDeductionItem,
   HeirsInput,
   InheritanceCalculationResult,
+  SavedInheritanceCase,
 } from '../src/types/inheritance';
 import { PlotDetailedMetadata } from '../src/types/landSubdivision';
 import { calculateInheritance } from '../src/utils/faraidCalculator';
@@ -53,10 +54,15 @@ import {
   getExpectedHalfPlotRuleForPlotNumber,
 } from '../src/utils/halfPlotGeometryEngine';
 import {
+  cloneSubdivisionStateIsolated,
   createEmptyLandSubdivisionState,
   createNewManagedCase,
   doesSubdivisionHaveGeometry,
+  hasAnySubdivisionLayers,
+  hydrateCaseSubdivisionSnapshot,
+  hydrateSavedCasesArray,
 } from '../src/utils/caseManagementEngine';
+import { buildActiveProjectLayerSummaries } from '../src/components/ProjectManagementModal';
 import {
   computeSavedCaseUnifiedMetrics,
   computeUnifiedFarmMetrics,
@@ -170,6 +176,7 @@ import {
   createTextElement,
   deleteLayoutsForProject,
   deletePrintLayout,
+  duplicateLayoutElement,
   duplicatePrintLayout,
   getPageDimensionsMm,
   hydratePrintLayoutDocument,
@@ -210,6 +217,12 @@ import { MobileBottomNav } from '../src/components/MobileBottomNav';
 import { NavigationDrawer } from '../src/components/NavigationDrawer';
 import { KaydSavedMapsView } from '../src/components/KaydSavedMapsView';
 import { PrintLayoutDesignerView } from '../src/components/PrintLayoutDesignerView';
+import {
+  PrintLayoutLeftDrawerContent,
+  PrintLayoutMoreModal,
+  PrintLayoutRightDrawerContent,
+} from '../src/components/PrintLayoutSidePanels';
+import { buildProjectGisExportArtifacts } from '../src/utils/gisProjectExporter';
 
 let passedCount = 0;
 let failedCount = 0;
@@ -5135,12 +5148,12 @@ async function runSection24UnifiedImportShapefileAndSpecialRoadsTests(): Promise
       fabText.includes('Soo Geli Block Tusaale') &&
       fabText.includes('Soo Geli Khariirad Dhamaystiran') &&
       !fabText.includes('SahankaAiModal') &&
-      dashText.includes('SahankaAiModal') &&
+      !dashText.includes('SahankaAiModal') &&
       dashText.includes('SpecialRoadsManagerModal') &&
       appText.includes("'khariidad'") &&
       appText.includes("'print_layout'") &&
       appText.includes("'kayd'"),
-    '24.8: Unified Import menu exposes strictly 2 top options & 3 upload modes, Sahanka AI & Special Roads live in Khariidad, and 3-section shell is intact'
+    '24.8: Unified Import menu exposes strictly 2 top options & 3 upload modes, Special Roads lives in Khariidad, Sahanka AI UI is removed, and 3-section shell is intact'
   );
 }
 
@@ -6318,6 +6331,864 @@ async function runSection27SeparatedHalfPlotsAndAutoGeneratorTests() {
   );
 }
 
+async function runSection28ProjectManagementAndLayerMergeTests() {
+  console.log('\n===================================================================');
+  console.log(' SECTION 28: Project Management & Multi-Project Layer Isolation');
+  console.log('===================================================================');
+
+  const makeBoxPoly = (
+    name: string,
+    lon0: number,
+    lat0: number,
+    lon1: number,
+    lat1: number,
+    extraProps: Record<string, unknown> = {}
+  ) => ({
+    type: 'Feature',
+    properties: { name, ...extraProps },
+    geometry: {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [lon0, lat0],
+          [lon1, lat0],
+          [lon1, lat1],
+          [lon0, lat1],
+          [lon0, lat0],
+        ],
+      ],
+    },
+  });
+
+  // 28.1 Create Old Project #1 and import Boundary + Blocks + Plots
+  const oldProjRes = createNewManagedCase({
+    caseName: 'Beerta Hore #1',
+    referenceNumber: 'KIIS-2026-8101',
+    caseDate: '2026-11-24',
+    existingCases: [],
+    explicitlyConfirmedSubdivision: null,
+  });
+  assert(oldProjRes.ok === true, '28.1A: Old Project #1 created cleanly without default geometry');
+  if (!oldProjRes.ok) return;
+
+  const p1BndGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [makeBoxPoly('Beerta1_Bnd', 44.05, 9.61, 44.054, 9.614)],
+  });
+  const p1BlksGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [makeBoxPoly('R1-C1', 44.0505, 9.6105, 44.052, 9.612, { block: 'R1-C1' })],
+  });
+  const p1PlotsGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [makeBoxPoly('P001', 44.0506, 9.6106, 44.0512, 9.6112, { plot_id: 'R1-C1-P001', block: 'R1-C1' })],
+  });
+
+  const p1Inspect = inspectAndClassifyNashqadBeerFiles([
+    { fileName: 'xuduudka_beerta_1.geojson', fileText: p1BndGeo },
+    { fileName: 'blocks_1.geojson', fileText: p1BlksGeo },
+    { fileName: 'plots_1.geojson', fileText: p1PlotsGeo },
+  ]);
+  assert(p1Inspect.ok === true, '28.1B: Old Project #1 GeoJSON files classify cleanly');
+  const p1Built = p1Inspect.ok
+    ? buildNashqadBeerState(p1Inspect.files, oldProjRes.caseRecord.landSubdivisionSnapshot as ReturnType<typeof createEmptyLandSubdivisionState>)
+    : null;
+  assert(
+    Boolean(
+      p1Built &&
+        p1Built.ok &&
+        p1Built.nextState.prebuiltSubdivision?.plots.length === 1 &&
+        p1Built.nextState.prebuiltSubdivision?.blocks.length === 1
+    ),
+    '28.1C: Initial import populates Old Project #1 with 1 block and 1 plot'
+  );
+  if (!p1Built || !p1Built.ok) return;
+
+  const oldProjPopulated = {
+    ...oldProjRes.caseRecord,
+    hasMapGeometry: true,
+    blocksCount: 1,
+    fullPlotsCount: 1,
+    landSubdivisionSnapshot: cloneSubdivisionStateIsolated(p1Built.nextState),
+  };
+
+  // 28.2 Create New Project #2 — must NOT delete Old Project #1 and must start empty/active
+  const newProjRes = createNewManagedCase({
+    caseName: 'Beerta Cusub #2',
+    referenceNumber: 'KIIS-2026-8102',
+    caseDate: '2026-11-24',
+    existingCases: [oldProjPopulated],
+    explicitlyConfirmedSubdivision: null,
+  });
+  assert(
+    Boolean(
+      newProjRes.ok &&
+        !doesSubdivisionHaveGeometry(
+          newProjRes.caseRecord.landSubdivisionSnapshot as ReturnType<typeof createEmptyLandSubdivisionState>
+        ) &&
+        !hasAnySubdivisionLayers(
+          newProjRes.caseRecord.landSubdivisionSnapshot as ReturnType<typeof createEmptyLandSubdivisionState>
+        ) &&
+        oldProjPopulated.hasMapGeometry === true &&
+        oldProjPopulated.fullPlotsCount === 1
+    ),
+    '28.2: Creating New Project #2 starts clean/isolated without deleting or mutating Old Project #1'
+  );
+  if (!newProjRes.ok) return;
+
+  // 28.3 Import different farm + extra overlay into New Project #2
+  const p2BndGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [makeBoxPoly('Beerta2_Bnd', 45.31, 2.04, 45.314, 2.044)],
+  });
+  const p2PlotsGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [
+      makeBoxPoly('P2-01', 45.3105, 2.0405, 45.3112, 2.0412, { plot_id: 'B2-P01', block: 'B2-R1' }),
+      makeBoxPoly('P2-02', 45.3114, 2.0405, 45.3121, 2.0412, { plot_id: 'B2-P02', block: 'B2-R1' }),
+    ],
+  });
+  const p2Inspect = inspectAndClassifyNashqadBeerFiles([
+    { fileName: 'xuduudka_beerta_2.geojson', fileText: p2BndGeo },
+    { fileName: 'plots_2.geojson', fileText: p2PlotsGeo },
+  ]);
+  const p2Built = p2Inspect.ok
+    ? buildNashqadBeerState(
+        p2Inspect.files,
+        newProjRes.caseRecord.landSubdivisionSnapshot as ReturnType<typeof createEmptyLandSubdivisionState>
+      )
+    : null;
+  assert(
+    Boolean(
+      p2Built &&
+        p2Built.ok &&
+        p2Built.nextState.prebuiltSubdivision?.plots.length === 2 &&
+        oldProjPopulated.landSubdivisionSnapshot &&
+        (oldProjPopulated.landSubdivisionSnapshot as ReturnType<typeof createEmptyLandSubdivisionState>).prebuiltSubdivision?.plots.length === 1
+    ),
+    '28.3: Importing into New Project #2 stores 2 plots strictly inside Project #2 while Project #1 still has its original 1 plot'
+  );
+  if (!p2Built || !p2Built.ok) return;
+
+  const newProjPopulated = {
+    ...newProjRes.caseRecord,
+    hasMapGeometry: true,
+    blocksCount: 0,
+    fullPlotsCount: 2,
+    landSubdivisionSnapshot: cloneSubdivisionStateIsolated(p2Built.nextState),
+  };
+
+  // 28.4 Import an additional layer (wadi + extra_layer + 2nd plot) into already-open Old Project #1 -> MUST MERGE, NEVER WIPE!
+  const p1ExtraWadiGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { name: 'Dooxa Dhexe' },
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [44.0502, 9.6125],
+            [44.0535, 9.6125],
+          ],
+        },
+      },
+    ],
+  });
+  const p1ExtraInfraGeo = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [makeBoxPoly('Ceel-Biyood', 44.0525, 9.611, 44.053, 9.6115)],
+  });
+  const p1AddonInspect = inspectAndClassifyNashqadBeerFiles([
+    { fileName: 'wadis_addon.geojson', fileText: p1ExtraWadiGeo },
+    { fileName: 'contour_infra.geojson', fileText: p1ExtraInfraGeo },
+  ]);
+  assert(p1AddonInspect.ok === true, '28.4A: Addon layers classify cleanly');
+  const p1AfterAddon = p1AddonInspect.ok
+    ? buildNashqadBeerState(p1AddonInspect.files, p1Built.nextState)
+    : null;
+  assert(
+    Boolean(
+      p1AfterAddon &&
+        p1AfterAddon.ok &&
+        p1AfterAddon.nextState.prebuiltSubdivision?.blocks.length === 1 &&
+        p1AfterAddon.nextState.prebuiltSubdivision?.plots.length === 1 &&
+        p1AfterAddon.nextState.prebuiltSubdivision?.plots[0].id === 'R1-C1-P001' &&
+        (p1AfterAddon.nextState.prebuiltSubdivision?.boundaryRingLonLat?.length || 0) >= 3 &&
+        (p1AfterAddon.nextState.wadiItems?.length || 0) === 1 &&
+        (p1AfterAddon.nextState.extraOverlayLayers?.length || 0) === 1 &&
+        p1AfterAddon.nextState.extraOverlayLayers?.[0]?.name === 'contour_infra'
+    ),
+    '28.4B: Importing additional Wadi & Extra layer into open Project #1 appends/merges them while preserving original Boundary, Block, and Plot R1-C1-P001'
+  );
+  if (!p1AfterAddon || !p1AfterAddon.ok) return;
+
+  // 28.4C Procedural farm (Samee Nashqad / Boundary + Sample Block) + addon extra layer must preserve procedural subdivision!
+  const proceduralSeed = applyHtmlUseSample(createEmptyLandSubdivisionState());
+  const procAddonInspect = inspectAndClassifyNashqadBeerFiles([
+    { fileName: 'contour_infra.geojson', fileText: p1ExtraInfraGeo },
+  ]);
+  const procAfterAddon = procAddonInspect.ok
+    ? buildNashqadBeerState(procAddonInspect.files, proceduralSeed)
+    : null;
+  assert(
+    Boolean(
+      procAfterAddon &&
+        procAfterAddon.ok &&
+        procAfterAddon.nextState.prebuiltSubdivision === null &&
+        procAfterAddon.nextState.boundaryItems.length > 0 &&
+        procAfterAddon.nextState.sampleCandidates.length > 0 &&
+        (procAfterAddon.nextState.extraOverlayLayers?.length || 0) === 1
+    ),
+    '28.4C: Importing extra layer into procedural subdivision project keeps procedural subdivision intact while adding extra layer'
+  );
+
+  // 28.5 Open Old Project #1 & verify storage round-trip + partial-layer preservation + Project Management Layers reflection
+  const persistedCases = hydrateSavedCasesArray([
+    {
+      ...oldProjPopulated,
+      landSubdivisionSnapshot: cloneSubdivisionStateIsolated(p1AfterAddon.nextState),
+    },
+    newProjPopulated,
+    {
+      ...newProjRes.caseRecord,
+      id: 'case_partial_only',
+      referenceNumber: 'KIIS-2026-8103',
+      caseName: 'Project Lakab Kaliya',
+      hasMapGeometry: false,
+      landSubdivisionSnapshot: {
+        ...createEmptyLandSubdivisionState(),
+        extraOverlayLayers: p1AfterAddon.nextState.extraOverlayLayers,
+      },
+    },
+  ]);
+
+  assert(
+    persistedCases.length === 3 &&
+      (hydrateCaseSubdivisionSnapshot(persistedCases[0].landSubdivisionSnapshot, persistedCases[0].hasMapGeometry)
+        .extraOverlayLayers?.length || 0) === 1 &&
+      (hydrateCaseSubdivisionSnapshot(persistedCases[1].landSubdivisionSnapshot, persistedCases[1].hasMapGeometry)
+        .extraOverlayLayers?.length || 0) === 0 &&
+      (hydrateCaseSubdivisionSnapshot(persistedCases[2].landSubdivisionSnapshot, persistedCases[2].hasMapGeometry)
+        .extraOverlayLayers?.length || 0) === 1,
+    '28.5: Re-opening saved projects hydrates per-project layers cleanly (including partial non-boundary layers) with zero cross-project leakage'
+  );
+
+  // 28.6 Verify Layer summaries switch accurately when changing Active Project
+  const proj1SubRes = computeLandSubdivision(
+    null,
+    null,
+    p1AfterAddon.nextState.params,
+    p1AfterAddon.nextState.prebuiltSubdivision
+  );
+  const proj2SubRes = computeLandSubdivision(
+    null,
+    null,
+    p2Built.nextState.params,
+    p2Built.nextState.prebuiltSubdivision
+  );
+  const defaultVis = {
+    plots: true,
+    blocks: true,
+    roads: true,
+    cityRoad: true,
+    specialAreas: true,
+    extraLayers: true,
+    boundary: true,
+  };
+  const proj1LayerSummaries = buildActiveProjectLayerSummaries({
+    subdivisionState: p1AfterAddon.nextState,
+    subdivisionResult: proj1SubRes,
+    layersVisible: defaultVis,
+    showHalfPlots: true,
+    hiddenExtraLayerIds: {},
+  });
+  const proj2LayerSummaries = buildActiveProjectLayerSummaries({
+    subdivisionState: p2Built.nextState,
+    subdivisionResult: proj2SubRes,
+    layersVisible: defaultVis,
+    showHalfPlots: true,
+    hiddenExtraLayerIds: {},
+  });
+  assert(
+    proj1LayerSummaries.some((l) => l.label === 'contour_infra') &&
+      proj1LayerSummaries.some((l) => l.label === 'Dooxyada & Jidadka Gudaha') &&
+      !proj2LayerSummaries.some((l) => l.label === 'contour_infra') &&
+      proj2LayerSummaries.some((l) => l.label === 'Plots'),
+    '28.6: Project Management Layers list dynamically reflects only the active project layers'
+  );
+
+  // 28.7-28.9 Structural & UI Verification:
+  // - Single Project Management button replaces floating Measure button
+  // - ProjectManagementModal has strictly 2 sections (Projects & Layers) and ZERO Import controls
+  // - Import (+) FAB and Plot Info card remain intact
+  const dashText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/InteractiveGisMapDashboard.tsx'),
+    'utf8'
+  );
+  const pmModalText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/ProjectManagementModal.tsx'),
+    'utf8'
+  );
+  const measureText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/MapMeasurementManager.tsx'),
+    'utf8'
+  );
+  const nashqadFabText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/NashqadFabAndModals.tsx'),
+    'utf8'
+  );
+
+  const pmButtonOccurrences = (dashText.match(/data-testid="project-management-btn"/g) || []).length;
+  const tabOccurrences = (pmModalText.match(/role="tab"/g) || []).length;
+
+  assert(
+    pmButtonOccurrences === 1 &&
+      dashText.includes('hideFloatingMeasureButton={true}') &&
+      measureText.includes('!hideFloatingMeasureButton') &&
+      dashText.includes('Project Management') &&
+      dashText.includes('<ProjectManagementModal') &&
+      tabOccurrences === 2 &&
+      pmModalText.includes('pm-tab-projects') &&
+      pmModalText.includes('pm-tab-layers') &&
+      !pmModalText.includes('<input type="file"') &&
+      !pmModalText.includes('handleSelectCompleteFarmFiles') &&
+      !pmModalText.includes('Soo Geli Nashqad') &&
+      nashqadFabText.includes('Samee Nashqad') &&
+      nashqadFabText.includes('Soo Geli Nashqad') &&
+      dashText.includes('Mulkiilaha') &&
+      dashText.includes('activeSelectedPlot'),
+    '28.7-28.9: Single Project Management button replaces Measure trigger, modal has strictly 2 tabs (Projects & Layers) with zero Import controls, Import FAB & Plot Info remain unchanged'
+  );
+}
+
+async function runSection29RightToolbarAuditTests() {
+  console.log('\n===================================================================');
+  console.log(' SECTION 29: Right-Side Vertical Toolbar Audit & Reorganization');
+  console.log('===================================================================');
+
+  const dashText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/InteractiveGisMapDashboard.tsx'),
+    'utf8'
+  );
+  const sahankaModalExists = fs.existsSync(
+    path.resolve(process.cwd(), 'src/components/SahankaAiModal.tsx')
+  );
+
+  // Extract only the right-side toolbar container up to its popover backdrop
+  const tbStart = dashText.indexOf('data-testid="right-vertical-toolbar"');
+  const tbPopover = dashText.indexOf('{openRightPanel !== null && (', tbStart);
+  const tbSection = tbStart >= 0 && tbPopover > tbStart ? dashText.slice(tbStart, tbPopover) : '';
+
+  const buttonMatches = tbSection.match(/<button\b/g) || [];
+  assert(
+    tbSection.length > 0 &&
+      buttonMatches.length === 7 &&
+      tbSection.includes('leafletMapRef.current?.zoomIn()') &&
+      tbSection.includes('leafletMapRef.current?.zoomOut()') &&
+      tbSection.includes('handleZoomToActiveLayer') &&
+      tbSection.includes('handleLocateMeGps') &&
+      tbSection.includes('toolbar-layers-btn') &&
+      tbSection.includes('toolbar-legends-btn') &&
+      tbSection.includes('toolbar-special-roads-btn') &&
+      tbSection.includes('<Palette className="w-4 h-4 shrink-0" />'),
+    `29.1: Right-side vertical toolbar has exactly 7 clean icon-only GIS buttons (Zoom In, Zoom Out, Fit Map, GPS, Layers Manager, Legend & Styles with Palette icon, Special Roads)`
+  );
+
+  assert(
+    !sahankaModalExists &&
+      !dashText.includes('SahankaAiModal') &&
+      !dashText.includes('isSahankaAiOpen') &&
+      !tbSection.includes('Sahanka AI') &&
+      !tbSection.includes('<Compass'),
+    '29.2: Sahanka AI toolbar button, modal component, and dedicated state are completely removed'
+  );
+
+  // Layers Manager (openRightPanel === 'layers') controls Active Project visibility, order, labels, opacity & basemaps without duplicating Project Management
+  const layersPanelStart = dashText.indexOf("openRightPanel === 'layers'");
+  const tiersPanelStart = dashText.indexOf("openRightPanel === 'tiers'", layersPanelStart);
+  const layersPanelText =
+    layersPanelStart >= 0 && tiersPanelStart > layersPanelStart
+      ? dashText.slice(layersPanelStart, tiersPanelStart)
+      : '';
+
+  assert(
+    layersPanelText.includes('moveLayerInOrder') &&
+      layersPanelText.includes('showPlotLabels') &&
+      layersPanelText.includes('showBlockLabels') &&
+      layersPanelText.includes('plotOpacityScale') &&
+      layersPanelText.includes('Muuji Half Plots') &&
+      !layersPanelText.includes('onCreateProject') &&
+      !layersPanelText.includes('onSelectSavedCase'),
+    '29.3: Right-side Layers Manager handles Active Project layer visibility, Z-order, labels, opacity, and basemaps without duplicating Project Management'
+  );
+
+  // Mobile compactness & preserved Plot Info / Special Roads / GIS functionality
+  assert(
+    tbSection.includes('right-2 top-2') &&
+      tbSection.includes('w-9 h-9 sm:w-10 sm:h-10') &&
+      !tbSection.includes('<span className="text-xs') &&
+      dashText.includes('<SpecialRoadsManagerModal') &&
+      dashText.includes('activeSelectedPlot'),
+    '29.4: Right-side toolbar remains compact, icon-only, vertical on the right edge, and preserves Special Roads & Plot Info'
+  );
+}
+
+async function runSection30PrintLayoutReorgAndStorageExportTests() {
+  console.log('\n===================================================================');
+  console.log(' SECTION 30: Print Layout Reorganization & Storage Export (4 Formats)');
+  console.log('===================================================================');
+
+  // 30.1 Storage UI constraint: strictly ONE Export button & strictly 4 export formats (GeoJSON, KML, Shapefile, KMZ)
+  const kaydSource = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/KaydSavedMapsView.tsx'),
+    'utf8'
+  );
+  const exportBtnMatches = kaydSource.match(/data-testid="kayd-export-btn"/g) || [];
+  const formatOptionIds = kaydSource.match(/id:\s*'(geojson|kml|shapefile|kmz)'/g) || [];
+  assert(
+    exportBtnMatches.length === 1 &&
+      kaydSource.includes('data-testid={`kayd-export-format-${fmt.id}`}') &&
+      formatOptionIds.length === 4 &&
+      kaydSource.includes("id: 'geojson'") &&
+      kaydSource.includes("id: 'kml'") &&
+      kaydSource.includes("id: 'shapefile'") &&
+      kaydSource.includes("id: 'kmz'") &&
+      !kaydSource.includes('kayd-card-export'),
+    '30.1: Storage view contains strictly ONE Export button offering strictly 4 formats (GeoJSON, KML, Shapefile, KMZ)'
+  );
+
+  // 30.2 Build multi-layer farm project (Subdivision + Wadis + City Roads + Extra Polygon/Line/Point overlays)
+  const originLon = 45.32;
+  const originLat = 2.04;
+  const degPerM = 1 / 111320;
+  const state30 = createEmptyLandSubdivisionState();
+  state30.selectedBoundaryIndex = 0;
+  state30.boundaryItems = [
+    {
+      name: 'Beerta Dhoofinta',
+      type: 'Polygon',
+      coords: [
+        [originLon, originLat],
+        [originLon + 165 * degPerM, originLat + 8 * degPerM],
+        [originLon + 150 * degPerM, originLat + 118 * degPerM],
+        [originLon - 12 * degPerM, originLat + 115 * degPerM],
+        [originLon, originLat],
+      ],
+    },
+  ];
+  state30.wadiItems = [
+    {
+      name: 'Dooxa Bari',
+      type: 'Line',
+      coords: [
+        [originLon + 5 * degPerM, originLat + 55 * degPerM],
+        [originLon + 140 * degPerM, originLat + 60 * degPerM],
+      ],
+      rawProperties: { Wadi_ID: 'W-01', Width_m: 12 },
+    },
+  ];
+  state30.roadItems = [
+    {
+      name: 'Waddada Weyn',
+      type: 'Line',
+      coords: [
+        [originLon - 10 * degPerM, originLat - 5 * degPerM],
+        [originLon + 160 * degPerM, originLat - 5 * degPerM],
+      ],
+      rawProperties: { Road_Code: 'CR-01' },
+    },
+  ];
+  state30.extraOverlayLayers = [
+    {
+      id: 'extra_infra_30',
+      name: 'Biyo_Xireen',
+      colorHex: '#f59e0b',
+      featureCount: 3,
+      polygonsLonLat: [
+        {
+          label: 'Barkad 1',
+          ring: [
+            [originLon + 20 * degPerM, originLat + 20 * degPerM],
+            [originLon + 32 * degPerM, originLat + 20 * degPerM],
+            [originLon + 32 * degPerM, originLat + 30 * degPerM],
+            [originLon + 20 * degPerM, originLat + 30 * degPerM],
+            [originLon + 20 * degPerM, originLat + 20 * degPerM],
+          ],
+        },
+      ],
+      linesLonLat: [
+        {
+          label: 'Tuubbo Biyo',
+          coords: [
+            [originLon + 25 * degPerM, originLat + 25 * degPerM],
+            [originLon + 80 * degPerM, originLat + 25 * degPerM],
+          ],
+        },
+      ],
+      pointsLonLat: [
+        {
+          label: 'Ceel Borehole',
+          coord: [originLon + 26 * degPerM, originLat + 25 * degPerM],
+        },
+      ],
+    },
+  ];
+
+  const subRes30 = computeLandSubdivision(
+    state30.boundaryItems[0],
+    null,
+    state30.params,
+    state30.prebuiltSubdivision,
+    state30.specialAreaItems
+  );
+  const case30: SavedInheritanceCase = {
+    id: 'case_export_30',
+    referenceNumber: 'KIIS-2026-9930',
+    caseName: 'Mashruuca Dhoofinta 30',
+    description: 'Tijaabo dhoofin dhammaan lakabyada',
+    caseDate: '2026-11-24',
+    savedAt: '2026-11-24T10:00:00Z',
+    updatedAt: '2026-11-24T10:00:00Z',
+    status: 'socda',
+    deceasedName: 'Mashruuca Tijaabo',
+    deceasedGender: 'male',
+    totalGrossEstateUSD: 100000,
+    totalNetEstateUSD: 100000,
+    heirsInput: { ...EMPTY_HEIRS_INPUT, sonsCount: 2, daughtersCount: 1 },
+    assets: [],
+    deductions: [],
+    heirCount: 3,
+    hasMapGeometry: true,
+    blocksCount: subRes30?.blocks.length || 0,
+    fullPlotsCount: subRes30?.plots.length || 0,
+    validHalfPlotsCount: subRes30?.htmlHalvesCounted?.length || 0,
+    landSubdivisionSnapshot: state30,
+    changeHistory: [],
+  };
+
+  // 30.3 GeoJSON export preserves geometries, feature IDs, and attributes across all layers
+  const geoArt = await buildProjectGisExportArtifacts({
+    savedCase: case30,
+    activeCaseId: case30.id,
+    liveSubdivisionState: state30,
+    liveSubdivisionResult: subRes30,
+    format: 'geojson',
+  });
+  assert(geoArt.ok === true && geoArt.filename.endsWith('.geojson'), '30.3A: GeoJSON artifact builds cleanly');
+  if (geoArt.ok) {
+    const parsedGeo = JSON.parse(await geoArt.blob.text()) as {
+      type: string;
+      features: Array<{ id?: string; properties: Record<string, unknown>; geometry: { type: string; coordinates: unknown } }>;
+    };
+    const layerSet = new Set(parsedGeo.features.map((f) => String(f.properties.Layer || '')));
+    const hasPoint = parsedGeo.features.some((f) => f.geometry.type === 'Point');
+    const hasLine = parsedGeo.features.some((f) => f.geometry.type === 'LineString');
+    const hasPoly = parsedGeo.features.some((f) => f.geometry.type === 'Polygon');
+    const allHaveFeatureId = parsedGeo.features.every(
+      (f) => typeof f.id === 'string' && f.id.length > 0 && Boolean(f.properties.Feature_ID)
+    );
+    assert(
+      parsedGeo.type === 'FeatureCollection' &&
+        parsedGeo.features.length === geoArt.featureCount &&
+        layerSet.has('Boundary_Beerta') &&
+        layerSet.has('Blocks') &&
+        layerSet.has('Plots') &&
+        layerSet.has('Wadis') &&
+        layerSet.has('City_Roads') &&
+        layerSet.has('Biyo_Xireen') &&
+        hasPoly &&
+        hasLine &&
+        hasPoint &&
+        allHaveFeatureId,
+      '30.3B: GeoJSON includes Boundary, Blocks, Plots, Wadis, City_Roads & Extra Polygon/Line/Point layers with preserved IDs and attributes'
+    );
+  }
+
+  // 30.4 KML export & round-trip parse preserves geometries & attributes
+  const kmlArt = await buildProjectGisExportArtifacts({
+    savedCase: case30,
+    activeCaseId: case30.id,
+    liveSubdivisionState: state30,
+    liveSubdivisionResult: subRes30,
+    format: 'kml',
+  });
+  assert(kmlArt.ok === true && kmlArt.filename.endsWith('.kml'), '30.4A: KML artifact builds cleanly');
+  if (kmlArt.ok) {
+    const kmlText = await kmlArt.blob.text();
+    const kmlParsed = convertKmlTextToGeoJsonObject(kmlText, kmlArt.filename);
+    assert(
+      kmlText.includes('<ExtendedData>') &&
+        kmlText.includes('<Folder>') &&
+        kmlParsed.ok === true &&
+        kmlParsed.featureCount === kmlArt.featureCount &&
+        kmlParsed.geoJson.features.some((f) => Boolean(f.properties.Feature_ID)),
+      '30.4B: KML round-trips via convertKmlTextToGeoJsonObject with identical feature count, geometries, and ExtendedData attributes'
+    );
+  }
+
+  // 30.5 KMZ export & round-trip parse via JSZip + convertKmlTextToGeoJsonObject
+  const kmzArt = await buildProjectGisExportArtifacts({
+    savedCase: case30,
+    activeCaseId: case30.id,
+    liveSubdivisionState: state30,
+    liveSubdivisionResult: subRes30,
+    format: 'kmz',
+  });
+  assert(kmzArt.ok === true && kmzArt.filename.endsWith('.kmz'), '30.5A: KMZ artifact builds cleanly');
+  if (kmzArt.ok) {
+    const kmzBuf = await kmzArt.blob.arrayBuffer();
+    const kmzZip = await JSZip.loadAsync(kmzBuf);
+    const docKmlEntry = kmzZip.file('doc.kml');
+    const docKmlXml = docKmlEntry ? await docKmlEntry.async('string') : '';
+    const kmzParsed = convertKmlTextToGeoJsonObject(docKmlXml, kmzArt.filename);
+    assert(
+      Boolean(docKmlEntry) &&
+        kmzParsed.ok === true &&
+        kmzParsed.featureCount === kmzArt.featureCount,
+      '30.5B: KMZ ZIP contains doc.kml and round-trips all features cleanly'
+    );
+  }
+
+  // 30.6 Shapefile (.zip) export & binary round-trip parse for Polygon, PolyLine, AND Point layers
+  const shpArt = await buildProjectGisExportArtifacts({
+    savedCase: case30,
+    activeCaseId: case30.id,
+    liveSubdivisionState: state30,
+    liveSubdivisionResult: subRes30,
+    format: 'shapefile',
+  });
+  assert(shpArt.ok === true && shpArt.filename.endsWith('_Shapefile.zip'), '30.6A: Shapefile ZIP artifact builds cleanly');
+  if (shpArt.ok) {
+    const shpZipBuf = await shpArt.blob.arrayBuffer();
+    const shpZip = await JSZip.loadAsync(shpZipBuf);
+    const allFiles = Object.keys(shpZip.files);
+    const checkShpLayerRoundTrip = async (base: string, expectedType: string) => {
+      const shpF = shpZip.file(`${base}.shp`);
+      const dbfF = shpZip.file(`${base}.dbf`);
+      const prjF = shpZip.file(`${base}.prj`);
+      const cpgF = shpZip.file(`${base}.cpg`);
+      const shxF = shpZip.file(`${base}.shx`);
+      if (!shpF || !dbfF || !prjF || !cpgF || !shxF) return false;
+      const parsed = parseShapefileBundle({
+        shpBuffer: await shpF.async('arraybuffer'),
+        dbfBuffer: await dbfF.async('arraybuffer'),
+        prjText: await prjF.async('string'),
+        cpgText: await cpgF.async('string'),
+        baseName: base,
+      });
+      return (
+        parsed.ok === true &&
+        parsed.geoJson.features.length > 0 &&
+        parsed.geoJson.features[0].geometry.type === expectedType &&
+        Boolean(parsed.geoJson.features[0].properties.Feature_ID)
+      );
+    };
+
+    const plotsOk = await checkShpLayerRoundTrip('Plots', 'Polygon');
+    const wadisOk = await checkShpLayerRoundTrip('Wadis', 'LineString');
+    const pointOk = await checkShpLayerRoundTrip('Biyo_Xireen_Points', 'Point');
+    assert(
+      allFiles.includes('Boundary_Beerta.shp') &&
+        allFiles.includes('Blocks.shp') &&
+        plotsOk &&
+        wadisOk &&
+        pointOk,
+      '30.6B: Shapefile ZIP includes complete .shp/.shx/.dbf/.prj/.cpg bundles for Polygon, PolyLine, and Point layers and round-trips via parseShapefileBundle'
+    );
+  }
+
+  // 30.7 Empty/mapless project returns explicit structured error (never silent failure)
+  const emptyCase: SavedInheritanceCase = {
+    ...case30,
+    id: 'case_empty_30',
+    caseName: 'Mashruuc Madhan',
+    hasMapGeometry: false,
+    landSubdivisionSnapshot: createEmptyLandSubdivisionState(),
+  };
+  const emptyRes = await buildProjectGisExportArtifacts({
+    savedCase: emptyCase,
+    activeCaseId: 'other_case',
+    format: 'geojson',
+  });
+  assert(
+    emptyRes.ok === false && emptyRes.errorMessage.length > 10,
+    '30.7A: Exporting a mapless project fails gracefully with a clear error message'
+  );
+
+  // 30.7B Non-live saved project (hydrated from snapshot without live state) exports cleanly too
+  const nonLiveGeo = await buildProjectGisExportArtifacts({
+    savedCase: case30,
+    activeCaseId: 'different_active_case',
+    format: 'geojson',
+  });
+  assert(
+    nonLiveGeo.ok === true && geoArt.ok === true && nonLiveGeo.featureCount === geoArt.featureCount,
+    '30.7B: Exporting a non-live saved project hydrates its snapshot & computes all layers identically'
+  );
+
+  // 30.8 Print Layout UI/UX Reorganization & Preserved Capabilities
+  const doc30 = createBlankPrintLayoutDocument(case30.id, 'Layout Reorganization Test');
+  const map30 = createMapFrameElement({
+    pageId: doc30.pages[0].id,
+    projectId: case30.id,
+    xMm: 10,
+    yMm: 15,
+    widthMm: 150,
+    heightMm: 120,
+    subdivisionResult: subRes30,
+    existingElements: [],
+    name: 'Khariidad 1',
+  });
+  const text30 = createTextElement({
+    pageId: doc30.pages[0].id,
+    existingElements: [map30],
+  });
+  doc30.elements = [map30, text30];
+
+  const dupText = duplicateLayoutElement(doc30.elements, text30.id, doc30.pages[0].id);
+  assert(
+    Boolean(dupText) &&
+      dupText!.id !== text30.id &&
+      dupText!.xMm === text30.xMm + 6 &&
+      dupText!.zIndex > text30.zIndex &&
+      dupText!.locked === false,
+    '30.8A: duplicateLayoutElement clones element cleanly with unique ID, +6mm offset, top zIndex, and unlocked state'
+  );
+
+  const renderCtx30: PrintLayoutRenderContext = {
+    savedCases: [case30],
+    activeCaseId: case30.id,
+    liveSubdivisionState: state30,
+    liveSubdivisionResult: subRes30,
+  };
+  const svgOut30 = buildPageSvgString(doc30, doc30.pages[0].id, renderCtx30, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+
+  // SSR render reorganized PrintLayoutDesignerView + side drawers + Page Setup modal
+  const designerHtml = renderToString(
+    React.createElement(PrintLayoutDesignerView, {
+      activeCaseId: case30.id,
+      savedCases: [case30],
+      liveSubdivisionState: state30,
+      liveSubdivisionResult: subRes30,
+      allPrintLayouts: [doc30],
+      initialLayoutIdToOpen: doc30.id,
+      onUpdateAllPrintLayouts: () => {},
+      onNotify: () => {},
+      isApkMobileMode: true,
+    })
+  );
+  const leftStudioHtml = renderToString(
+    React.createElement(PrintLayoutLeftDrawerContent, {
+      tab: 'map_studio',
+      doc: doc30,
+      activePageId: doc30.pages[0].id,
+      selectedElement: map30,
+      activeMapFrame: map30,
+      savedCases: [case30],
+      onClose: () => {},
+      onUpdateElement: () => {},
+      onInsertLegend: () => {},
+      onInsertNorthArrow: () => {},
+      onInsertScaleBar: () => {},
+      onInsertStats: () => {},
+      onInsertMetadata: () => {},
+      onInsertImage: () => {},
+      onZoomMapExtent: () => {},
+      onResetMapExtent: () => {},
+      onStartAddMapTool: () => {},
+    })
+  );
+  const rightInsertHtml = renderToString(
+    React.createElement(PrintLayoutRightDrawerContent, {
+      tab: 'insert',
+      doc: doc30,
+      activePageId: doc30.pages[0].id,
+      selectedElement: text30,
+      activeMapFrame: map30,
+      onClose: () => {},
+      onSelectElement: () => {},
+      onUpdateElement: () => {},
+      onDeleteElement: () => {},
+      onDuplicateElement: () => {},
+      onInsertLegend: () => {},
+      onInsertNorthArrow: () => {},
+      onInsertScaleBar: () => {},
+      onInsertStats: () => {},
+      onInsertMetadata: () => {},
+      onInsertImage: () => {},
+      onInsertText: () => {},
+      onInsertShape: () => {},
+      onInsertTable: () => {},
+      onReorderZIndex: () => {},
+    })
+  );
+  const morePageHtml = renderToString(
+    React.createElement(PrintLayoutMoreModal, {
+      isOpen: true,
+      initialTab: 'page',
+      doc: doc30,
+      activePageId: doc30.pages[0].id,
+      projectLayouts: [doc30],
+      onClose: () => {},
+      onUpdatePageConfig: () => {},
+      onRenamePage: () => {},
+      onDeletePage: () => {},
+      onRenameCurrentLayout: () => {},
+      onCreateNewBlankLayout: () => {},
+      onSaveAsNewLayout: () => {},
+      onSwitchLayout: () => {},
+      onDuplicateLayout: () => {},
+      onDeleteLayout: () => {},
+    })
+  );
+  const kaydHtml = renderToString(
+    React.createElement(KaydSavedMapsView, {
+      savedCases: [case30],
+      activeCaseId: case30.id,
+      liveSubdivisionState: state30,
+      liveSubdivisionResult: subRes30,
+      allPrintLayouts: [doc30],
+      onOpenProjectOnMap: () => {},
+      onOpenProjectInPrintLayout: () => {},
+      onCreateNewProject: () => {},
+      onDuplicateProject: () => {},
+      onRenameOrEditProject: () => {},
+      onDeleteProject: () => {},
+      onDuplicateLayout: () => {},
+      onRenameLayout: () => {},
+      onDeleteLayout: () => {},
+      onOpenBackupRestore: () => {},
+      onNotify: () => {},
+    })
+  );
+
+  assert(
+    designerHtml.includes('data-testid="print-left-rail"') &&
+      designerHtml.includes('data-testid="print-right-rail"') &&
+      designerHtml.includes('data-testid="print-map-studio-btn"') &&
+      designerHtml.includes('data-testid="print-insert-elements-btn"') &&
+      designerHtml.includes('data-testid="print-properties-btn"') &&
+      designerHtml.includes('data-testid="print-page-setup-badge"') &&
+      designerHtml.includes('data-testid="auto-generator-map-btn"') &&
+      leftStudioHtml.includes('Lakabyada') &&
+      leftStudioHtml.includes('Sumadaha') &&
+      leftStudioHtml.includes('Clip') &&
+      rightInsertHtml.includes('Ku dar Shay') &&
+      rightInsertHtml.includes('Legend') &&
+      rightInsertHtml.includes('Waqooyi') &&
+      rightInsertHtml.includes('Miisaanka') &&
+      morePageHtml.includes('Geesaha Bogga (Margins mm)') &&
+      morePageHtml.includes('Midabka Warqadda (Background)') &&
+      kaydHtml.includes('data-testid="kayd-export-btn"') &&
+      svgOut30.includes('<svg'),
+    '30.8B: Reorganized Print Layout rails, Map Studio, Insert Hub, Page Margins/Background setup, Storage single Export button, and SVG output all render cleanly in SSR'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
@@ -6330,6 +7201,9 @@ runSection16SahankaTests()
   .then(() => runSection25BoundaryClippingAndTopOverlayRemovalTests())
   .then(() => runSection26PrintLayoutBoundaryClippingTests())
   .then(() => runSection27SeparatedHalfPlotsAndAutoGeneratorTests())
+  .then(() => runSection28ProjectManagementAndLayerMergeTests())
+  .then(() => runSection29RightToolbarAuditTests())
+  .then(() => runSection30PrintLayoutReorgAndStorageExportTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);

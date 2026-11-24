@@ -1496,6 +1496,26 @@ export function deletePrintLayout(
   return layouts.filter((l) => l.id !== layoutId);
 }
 
+export function duplicateLayoutElement(
+  elements: LayoutElement[],
+  elementId: string,
+  pageId: string
+): LayoutElement | null {
+  const src = elements.find((el) => el.id === elementId);
+  if (!src) return null;
+  const clone = JSON.parse(JSON.stringify(src)) as LayoutElement;
+  return {
+    ...clone,
+    id: `el_${src.type}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+    pageId,
+    name: `${src.name} (Nuqul)`,
+    xMm: +(src.xMm + 6).toFixed(1),
+    yMm: +(src.yMm + 6).toFixed(1),
+    zIndex: nextZIndex(elements, pageId),
+    locked: false,
+  };
+}
+
 export function deleteLayoutsForProject(
   layouts: PrintLayoutDocument[],
   projectId: string

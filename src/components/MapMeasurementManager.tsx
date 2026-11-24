@@ -52,6 +52,7 @@ interface MapMeasurementManagerProps {
     perimeterM: number;
   }) => void;
   onCancelOfficialCreate?: () => void;
+  hideFloatingMeasureButton?: boolean;
 }
 
 // Haversine distance in meters between two lat/lng points
@@ -121,6 +122,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
   officialCreateRequest = null,
   onCompleteOfficialCreate,
   onCancelOfficialCreate,
+  hideFloatingMeasureButton = false,
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
   const [selectedTool, setSelectedTool] = useState<MeasurementToolType | null>(null);
@@ -471,26 +473,28 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
   return (
     <>
       {/* ONE FLOATING ACTION BUTTON (FAB) FOR MEASUREMENT */}
-      <div className="absolute right-3 bottom-20 sm:bottom-24 z-30 flex flex-col items-end gap-2 pointer-events-auto">
-        <button
-          type="button"
-          onClick={() => {
-            if (sessionStatus === 'active' || sessionStatus === 'paused') {
-              return;
-            }
-            setIsMenuOpen((v) => !v);
-            setIsModeSelectorOpen(false);
-          }}
-          aria-label="Cabbirka Dhulka iyo Khariirada"
-          className="h-13 w-13 rounded-2xl bg-[#0B1220] hover:bg-[#111C2E] border border-emerald-500/50 text-[#22C55E] shadow-2xl flex items-center justify-center transition-transform active:scale-95 cursor-pointer group"
-          title="Nidaamka Cabbirka Dhulka (Measurement Tool)"
-        >
-          <Ruler className="w-6 h-6 stroke-[2.2] group-hover:scale-110 transition-transform" />
-        </button>
-      </div>
+      {!hideFloatingMeasureButton && (
+        <div className="absolute right-3 bottom-20 sm:bottom-24 z-30 flex flex-col items-end gap-2 pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => {
+              if (sessionStatus === 'active' || sessionStatus === 'paused') {
+                return;
+              }
+              setIsMenuOpen((v) => !v);
+              setIsModeSelectorOpen(false);
+            }}
+            aria-label="Cabbirka Dhulka iyo Khariirada"
+            className="h-13 w-13 rounded-2xl bg-[#0B1220] hover:bg-[#111C2E] border border-emerald-500/50 text-[#22C55E] shadow-2xl flex items-center justify-center transition-transform active:scale-95 cursor-pointer group"
+            title="Nidaamka Cabbirka Dhulka (Measurement Tool)"
+          >
+            <Ruler className="w-6 h-6 stroke-[2.2] group-hover:scale-110 transition-transform" />
+          </button>
+        </div>
+      )}
 
       {/* POPUP MENU 1: THREE TOOLS (Field, Distance, Marker) */}
-      {isMenuOpen && (
+      {!hideFloatingMeasureButton && isMenuOpen && (
         <div className="absolute right-3 bottom-36 sm:bottom-40 z-40 w-64 rounded-2xl bg-white dark:bg-[#0B1220] border border-slate-200 dark:border-[#243449] shadow-2xl p-2.5 space-y-1.5 text-slate-900 dark:text-[#F8FAFC] pointer-events-auto">
           <div className="flex items-center justify-between pb-1.5 px-2 border-b border-slate-200 dark:border-[#243449]">
             <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
@@ -556,7 +560,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
       )}
 
       {/* POPUP MENU 2: TWO MODES (Manual vs GPS) */}
-      {isModeSelectorOpen && (
+      {!hideFloatingMeasureButton && isModeSelectorOpen && (
         <div className="absolute right-3 bottom-36 sm:bottom-40 z-40 w-64 rounded-2xl bg-white dark:bg-[#0B1220] border border-slate-200 dark:border-[#243449] shadow-2xl p-2.5 space-y-1.5 text-slate-900 dark:text-[#F8FAFC] pointer-events-auto">
           <div className="flex items-center justify-between pb-1.5 px-2 border-b border-slate-200 dark:border-[#243449]">
             <span className="text-xs font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">

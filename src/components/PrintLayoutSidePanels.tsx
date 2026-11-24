@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  BarChart3,
   Check,
+  Compass,
   Copy,
   Download,
   Eye,
@@ -11,11 +13,17 @@ import {
   FolderOpen,
   ImagePlus,
   Layers,
+  List,
   Lock,
   Plus,
+  Ruler,
   Save,
   Scissors,
+  Shapes,
+  Table as TableIcon,
+  Tag,
   Trash2,
+  Type,
   Unlock,
   X,
 } from 'lucide-react';
@@ -56,8 +64,10 @@ import {
 } from '../utils/printLayoutStorage';
 
 export type LeftPanelTab =
+  | 'map_studio'
   | 'layers'
   | 'labels'
+  | 'clipping'
   | 'legend'
   | 'north_arrow'
   | 'scale_bar'
@@ -65,6 +75,7 @@ export type LeftPanelTab =
   | 'image';
 
 export type RightPanelTab =
+  | 'insert'
   | 'properties'
   | 'text'
   | 'shape'
@@ -102,7 +113,7 @@ const BOUNDARY_CLIP_ITEMS: {
   { key: 'roads', label: 'Roads', desc: 'Qari qaybaha waddooyinka ee ka baxsan xuduudka' },
 ];
 
-const BoundaryClippingControlsPanel: React.FC<{
+export const BoundaryClippingControlsPanel: React.FC<{
   mapFrame: MapFrameElement;
   onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
 }> = ({ mapFrame, onUpdateElement }) => {
@@ -220,6 +231,620 @@ const STAT_OPTIONS: { key: GisStatKey; label: string }[] = [
   { key: 'special_roads', label: 'Waddooyinka Gaarka ah' },
 ];
 
+/* ============================================================================
+ * Shared Element-Type Specific Editors (reused inside Inspector & Legacy Tabs)
+ * ============================================================================ */
+
+const LegendSpecificEditor: React.FC<{
+  legend: LegendElement;
+  activeMapFrame: MapFrameElement | null;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ legend, activeMapFrame, onUpdateElement }) => (
+  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Dejinta Fure (Legend)</div>
+    <div>
+      <label className="text-[11px] text-[#a9b8d0]">Cinwaanka Legend</label>
+      <input
+        type="text"
+        value={legend.title}
+        onChange={(e) =>
+          onUpdateElement(legend.id, (cur) =>
+            cur.type === 'legend' ? { ...cur, title: e.target.value } : cur
+          )
+        }
+        className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 text-xs"
+      />
+    </div>
+
+    <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
+      <span>La jaanqaad Khariidadda (Auto-sync)</span>
+      <input
+        type="checkbox"
+        checked={legend.autoSyncWithMap}
+        onChange={(e) =>
+          onUpdateElement(legend.id, (cur) =>
+            cur.type === 'legend'
+              ? {
+                  ...cur,
+                  autoSyncWithMap: e.target.checked,
+                  entries: e.target.checked
+                    ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
+                    : cur.entries,
+                }
+              : cur
+          )
+        }
+        className="w-4 h-4 accent-[#22c55e]"
+      />
+    </label>
+
+    <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
+      <span>Muuji Tirada (Feature Counts)</span>
+      <input
+        type="checkbox"
+        checked={legend.showCounts}
+        onChange={(e) =>
+          onUpdateElement(legend.id, (cur) =>
+            cur.type === 'legend' ? { ...cur, showCounts: e.target.checked } : cur
+          )
+        }
+        className="w-4 h-4 accent-[#22c55e]"
+      />
+    </label>
+
+    <div className="grid grid-cols-2 gap-1.5">
+      {([1, 2] as const).map((cols) => (
+        <button
+          key={cols}
+          type="button"
+          onClick={() =>
+            onUpdateElement(legend.id, (cur) =>
+              cur.type === 'legend' ? { ...cur, columns: cols } : cur
+            )
+          }
+          className={`min-h-[34px] rounded-lg font-bold cursor-pointer ${
+            legend.columns === cols
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          {cols} Tiir ({cols} Col)
+        </button>
+      ))}
+    </div>
+
+    <div className="space-y-1.5">
+      <div className="font-bold text-[#a9b8d0]">Shayada Legend-ka</div>
+      {(legend.autoSyncWithMap && activeMapFrame
+        ? syncLegendEntriesWithMap(activeMapFrame, legend.entries)
+        : legend.entries
+      ).map((entry) => (
+        <div
+          key={entry.id}
+          className="flex items-center gap-2 rounded-xl bg-[#060d18] border border-[#223250] p-2"
+        >
+          <input
+            type="checkbox"
+            checked={entry.visible}
+            onChange={(e) =>
+              onUpdateElement(legend.id, (cur) => {
+                if (cur.type !== 'legend') return cur;
+                const base =
+                  cur.autoSyncWithMap && activeMapFrame
+                    ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
+                    : cur.entries;
+                return {
+                  ...cur,
+                  entries: base.map((it) =>
+                    it.id === entry.id ? { ...it, visible: e.target.checked } : it
+                  ),
+                };
+              })
+            }
+            className="w-4 h-4 accent-[#22c55e]"
+          />
+          <span
+            className={`w-3.5 h-3.5 rounded shrink-0 border ${
+              entry.symbolType === 'hatch' || entry.layerKey === 'half_plots_other'
+                ? 'border-dashed'
+                : ''
+            }`}
+            style={{
+              backgroundColor: entry.color,
+              borderColor: entry.strokeColor,
+            }}
+          />
+          <input
+            type="text"
+            value={entry.label}
+            onChange={(e) =>
+              onUpdateElement(legend.id, (cur) => {
+                if (cur.type !== 'legend') return cur;
+                const base =
+                  cur.autoSyncWithMap && activeMapFrame
+                    ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
+                    : cur.entries;
+                return {
+                  ...cur,
+                  entries: base.map((it) =>
+                    it.id === entry.id ? { ...it, label: e.target.value } : it
+                  ),
+                };
+              })
+            }
+            className="flex-1 min-w-0 bg-transparent text-xs outline-none border-b border-transparent focus:border-[#22c55e]"
+          />
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+const NorthArrowSpecificEditor: React.FC<{
+  north: NorthArrowElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ north, onUpdateElement }) => (
+  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Habka Waqooyiga (North Arrow)</div>
+    <div className="grid grid-cols-2 gap-1.5">
+      {(['classic', 'minimal', 'compass', 'modern'] as NorthArrowStyle[]).map((st) => (
+        <button
+          key={st}
+          type="button"
+          onClick={() =>
+            onUpdateElement(north.id, (cur) =>
+              cur.type === 'north_arrow' ? { ...cur, style: st } : cur
+            )
+          }
+          className={`min-h-[36px] rounded-xl font-bold capitalize cursor-pointer ${
+            north.style === st
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          {st}
+        </button>
+      ))}
+    </div>
+
+    <div>
+      <label className="text-[11px] text-[#a9b8d0]">
+        Wareejin (Rotation: {north.rotationDeg}°)
+      </label>
+      <input
+        type="range"
+        min={-180}
+        max={180}
+        value={north.rotationDeg}
+        onChange={(e) =>
+          onUpdateElement(north.id, (cur) =>
+            cur.type === 'north_arrow'
+              ? { ...cur, rotationDeg: Number(e.target.value) }
+              : cur
+          )
+        }
+        className="w-full accent-[#22c55e]"
+      />
+    </div>
+  </div>
+);
+
+const ScaleBarSpecificEditor: React.FC<{
+  scaleBar: ScaleBarElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ scaleBar, onUpdateElement }) => (
+  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Dejinta Miisaanka (Scale Bar)</div>
+    <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
+      <span>Auto-sync Miisaanka Khariidadda</span>
+      <input
+        type="checkbox"
+        checked={scaleBar.autoSyncScale}
+        onChange={(e) =>
+          onUpdateElement(scaleBar.id, (cur) =>
+            cur.type === 'scale_bar'
+              ? { ...cur, autoSyncScale: e.target.checked }
+              : cur
+          )
+        }
+        className="w-4 h-4 accent-[#22c55e]"
+      />
+    </label>
+
+    <div className="grid grid-cols-3 gap-1.5">
+      {(['m', 'km', 'ft'] as ScaleBarUnit[]).map((u) => (
+        <button
+          key={u}
+          type="button"
+          onClick={() =>
+            onUpdateElement(scaleBar.id, (cur) =>
+              cur.type === 'scale_bar' ? { ...cur, units: u } : cur
+            )
+          }
+          className={`min-h-[34px] rounded-lg font-bold uppercase cursor-pointer ${
+            scaleBar.units === u
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          {u}
+        </button>
+      ))}
+    </div>
+
+    <div className="grid grid-cols-3 gap-1.5">
+      {(['alternating', 'line_ticks', 'double'] as ScaleBarStyle[]).map((st) => (
+        <button
+          key={st}
+          type="button"
+          onClick={() =>
+            onUpdateElement(scaleBar.id, (cur) =>
+              cur.type === 'scale_bar' ? { ...cur, barStyle: st } : cur
+            )
+          }
+          className={`min-h-[34px] rounded-lg font-bold text-[10px] cursor-pointer ${
+            scaleBar.barStyle === st
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          {st === 'alternating' ? 'Madow/Cad' : st === 'double' ? 'Laba-jiif' : 'Xariiq'}
+        </button>
+      ))}
+    </div>
+
+    {!scaleBar.autoSyncScale && (
+      <div>
+        <label className="text-[11px] text-[#a9b8d0]">
+          Qayb kasta ({scaleBar.units})
+        </label>
+        <input
+          type="number"
+          min={1}
+          value={scaleBar.manualSegmentLengthUnits}
+          onChange={(e) =>
+            onUpdateElement(scaleBar.id, (cur) =>
+              cur.type === 'scale_bar'
+                ? {
+                    ...cur,
+                    manualSegmentLengthUnits: Math.max(1, Number(e.target.value) || 25),
+                  }
+                : cur
+            )
+          }
+          className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 font-mono-numbers"
+        />
+      </div>
+    )}
+
+    <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
+      <span>Muuji 1:N Scale Ratio</span>
+      <input
+        type="checkbox"
+        checked={scaleBar.showRatioLabel}
+        onChange={(e) =>
+          onUpdateElement(scaleBar.id, (cur) =>
+            cur.type === 'scale_bar'
+              ? { ...cur, showRatioLabel: e.target.checked }
+              : cur
+          )
+        }
+        className="w-4 h-4 accent-[#22c55e]"
+      />
+    </label>
+  </div>
+);
+
+const StatsSpecificEditor: React.FC<{
+  stats: StatsElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ stats, onUpdateElement }) => (
+  <div className="space-y-2 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Dooro Xogta ka Muuqata Sanduuqa:</div>
+    {STAT_OPTIONS.map((opt) => {
+      const checked = stats.selectedStatKeys.includes(opt.key);
+      return (
+        <label
+          key={opt.key}
+          className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2 cursor-pointer"
+        >
+          <span>{opt.label}</span>
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) =>
+              onUpdateElement(stats.id, (cur) => {
+                if (cur.type !== 'stats') return cur;
+                const nextKeys = e.target.checked
+                  ? [...cur.selectedStatKeys, opt.key]
+                  : cur.selectedStatKeys.filter((k) => k !== opt.key);
+                return { ...cur, selectedStatKeys: nextKeys };
+              })
+            }
+            className="w-4 h-4 accent-[#22c55e]"
+          />
+        </label>
+      );
+    })}
+  </div>
+);
+
+const TextSpecificEditor: React.FC<{
+  el: TextElement | MetadataElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ el, onUpdateElement }) => (
+  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Dejinta Qoraalka</div>
+    <textarea
+      rows={3}
+      value={el.text}
+      onChange={(e) =>
+        onUpdateElement(el.id, (cur) =>
+          cur.type === 'text' || cur.type === 'metadata'
+            ? {
+                ...cur,
+                text: e.target.value,
+                ...(cur.type === 'metadata' ? { autoValue: false } : {}),
+              }
+            : cur
+        )
+      }
+      className="w-full rounded-xl bg-[#060d18] border border-[#223250] p-2.5 text-xs"
+    />
+    <div className="grid grid-cols-2 gap-2">
+      <div>
+        <label className="text-[11px] text-[#a9b8d0]">Cabbir (pt)</label>
+        <input
+          type="number"
+          min={6}
+          max={48}
+          value={el.fontSizePt}
+          onChange={(e) =>
+            onUpdateElement(el.id, (cur) =>
+              cur.type === 'text' || cur.type === 'metadata'
+                ? { ...cur, fontSizePt: Number(e.target.value) || 10 }
+                : cur
+            )
+          }
+          className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers"
+        />
+      </div>
+      <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] px-2.5 mt-4">
+        <span>Midab</span>
+        <input
+          type="color"
+          value={el.textColor}
+          onChange={(e) =>
+            onUpdateElement(el.id, (cur) =>
+              cur.type === 'text' || cur.type === 'metadata'
+                ? { ...cur, textColor: e.target.value }
+                : cur
+            )
+          }
+          className="w-7 h-6 bg-transparent cursor-pointer"
+        />
+      </div>
+    </div>
+
+    {el.type === 'text' && (
+      <div className="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateElement(el.id, (cur) =>
+              cur.type === 'text'
+                ? {
+                    ...cur,
+                    fontWeight: cur.fontWeight === 'bold' || cur.fontWeight === 'extrabold' ? 'normal' : 'bold',
+                  }
+                : cur
+            )
+          }
+          className={`min-h-[34px] rounded-lg font-extrabold cursor-pointer ${
+            el.fontWeight !== 'normal'
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          Bold (B)
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            onUpdateElement(el.id, (cur) =>
+              cur.type === 'text'
+                ? { ...cur, fontStyle: cur.fontStyle === 'italic' ? 'normal' : 'italic' }
+                : cur
+            )
+          }
+          className={`min-h-[34px] rounded-lg italic font-bold cursor-pointer ${
+            el.fontStyle === 'italic'
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          Italic (I)
+        </button>
+      </div>
+    )}
+
+    <div className="grid grid-cols-3 gap-1">
+      {(['left', 'center', 'right'] as const).map((al) => (
+        <button
+          key={al}
+          type="button"
+          onClick={() =>
+            onUpdateElement(el.id, (cur) =>
+              cur.type === 'text' || cur.type === 'metadata' ? { ...cur, textAlign: al } : cur
+            )
+          }
+          className={`min-h-[32px] rounded-lg font-bold capitalize cursor-pointer ${
+            el.textAlign === al
+              ? 'bg-[#22c55e] text-[#060d18]'
+              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+          }`}
+        >
+          {al}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+const ShapeSpecificEditor: React.FC<{
+  shape: ShapeElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ shape, onUpdateElement }) => (
+  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+    <div className="font-bold text-[#22c55e] text-[11px]">Dejinta Qaabka (Shape)</div>
+    <div className="grid grid-cols-2 gap-2">
+      <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2">
+        <span>Buuxi (Fill)</span>
+        <input
+          type="color"
+          value={shape.fillColor.startsWith('#') ? shape.fillColor : '#22c55e'}
+          onChange={(e) =>
+            onUpdateElement(shape.id, (cur) =>
+              cur.type === 'shape' ? { ...cur, fillColor: e.target.value } : cur
+            )
+          }
+          className="w-7 h-6 bg-transparent cursor-pointer"
+        />
+      </div>
+      <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2">
+        <span>Xariiqda</span>
+        <input
+          type="color"
+          value={shape.strokeColor}
+          onChange={(e) =>
+            onUpdateElement(shape.id, (cur) =>
+              cur.type === 'shape' ? { ...cur, strokeColor: e.target.value } : cur
+            )
+          }
+          className="w-7 h-6 bg-transparent cursor-pointer"
+        />
+      </div>
+    </div>
+    <div className="grid grid-cols-2 gap-2">
+      <div>
+        <label className="text-[11px] text-[#a9b8d0]">Dhumucda Xariiqda (mm)</label>
+        <input
+          type="number"
+          min={0.1}
+          max={6}
+          step={0.1}
+          value={shape.strokeWidthMm}
+          onChange={(e) =>
+            onUpdateElement(shape.id, (cur) =>
+              cur.type === 'shape'
+                ? { ...cur, strokeWidthMm: Math.max(0.1, Number(e.target.value) || 0.5) }
+                : cur
+            )
+          }
+          className="w-full min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers"
+        />
+      </div>
+      {shape.shapeKind === 'rectangle' && (
+        <div>
+          <label className="text-[11px] text-[#a9b8d0]">Geesaha Qalooca (mm)</label>
+          <input
+            type="number"
+            min={0}
+            max={20}
+            step={0.5}
+            value={shape.cornerRadiusMm ?? 0}
+            onChange={(e) =>
+              onUpdateElement(shape.id, (cur) =>
+                cur.type === 'shape'
+                  ? { ...cur, cornerRadiusMm: Math.max(0, Number(e.target.value) || 0) }
+                  : cur
+              )
+            }
+            className="w-full min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers"
+          />
+        </div>
+      )}
+    </div>
+  </div>
+);
+
+const TableSpecificEditor: React.FC<{
+  table: TableElement;
+  onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
+}> = ({ table, onUpdateElement }) => (
+  <div className="space-y-2 pt-2 border-t border-[#223250]">
+    <div className="flex items-center justify-between">
+      <span className="font-bold text-[#22c55e] text-[11px]">Dejinta Jadwalka (Table)</span>
+      <button
+        type="button"
+        onClick={() =>
+          onUpdateElement(table.id, (cur) => {
+            if (cur.type !== 'table') return cur;
+            const colCount = Math.max(1, cur.headers.length || cur.rows[0]?.length || 3);
+            return {
+              ...cur,
+              rows: [...cur.rows, Array.from({ length: colCount }, () => '—')],
+            };
+          })
+        }
+        className="px-2 py-1 rounded-lg bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] text-[10px] font-bold text-[#22c55e] cursor-pointer"
+      >
+        + Saf
+      </button>
+    </div>
+    <div>
+      <label className="text-[11px] text-[#a9b8d0]">Cinwaanka Jadwalka</label>
+      <input
+        type="text"
+        value={table.title || ''}
+        onChange={(e) =>
+          onUpdateElement(table.id, (cur) =>
+            cur.type === 'table' ? { ...cur, title: e.target.value } : cur
+          )
+        }
+        className="w-full min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5"
+      />
+    </div>
+    <div className="text-[11px] text-[#a9b8d0]">Safafka (Rows · kala saar `,`):</div>
+    {table.rows.slice(0, 8).map((row, rIdx) => (
+      <div key={rIdx} className="flex items-center gap-1">
+        <input
+          type="text"
+          value={row.join(', ')}
+          onChange={(e) => {
+            const cells = e.target.value.split(',').map((s) => s.trim());
+            onUpdateElement(table.id, (cur) => {
+              if (cur.type !== 'table') return cur;
+              const nextRows = cur.rows.map((r, idx) => (idx === rIdx ? cells : r));
+              return { ...cur, rows: nextRows };
+            });
+          }}
+          className="flex-1 min-w-0 min-h-[32px] rounded-lg bg-[#060d18] border border-[#223250] px-2 font-mono-numbers text-[11px]"
+        />
+        {table.rows.length > 1 && (
+          <button
+            type="button"
+            onClick={() =>
+              onUpdateElement(table.id, (cur) => {
+                if (cur.type !== 'table') return cur;
+                return { ...cur, rows: cur.rows.filter((_, idx) => idx !== rIdx) };
+              })
+            }
+            className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+            title="Ka saar safkan"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
+      </div>
+    ))}
+  </div>
+);
+
+/* ============================================================================
+ * Left Slide-Out Drawer: Unified Map Studio (Layers | Labels | Clipping)
+ * ============================================================================ */
+
 export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
   tab,
   doc,
@@ -240,6 +865,19 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
   onResetMapExtent,
   onStartAddMapTool,
 }) => {
+  const initialMapSubTab: 'layers' | 'labels' | 'clipping' =
+    tab === 'labels' ? 'labels' : tab === 'clipping' ? 'clipping' : 'layers';
+  const [mapSubTab, setMapSubTab] = useState<'layers' | 'labels' | 'clipping'>(initialMapSubTab);
+
+  useEffect(() => {
+    if (tab === 'labels') setMapSubTab('labels');
+    else if (tab === 'clipping') setMapSubTab('clipping');
+    else if (tab === 'layers' || tab === 'map_studio') setMapSubTab('layers');
+  }, [tab]);
+
+  const isMapStudioMode =
+    tab === 'map_studio' || tab === 'layers' || tab === 'labels' || tab === 'clipping';
+
   const pageElements = doc.elements.filter((el) => el.pageId === activePageId);
   const pageMapFrames = pageElements.filter(
     (el): el is MapFrameElement => el.type === 'map'
@@ -282,12 +920,10 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
 
   return (
     <div className="flex flex-col h-full text-[#e8eef7]">
-      <div className="px-3.5 py-3 border-b border-[#223250] flex items-center justify-between">
+      <div className="px-3.5 py-2.5 border-b border-[#223250] flex items-center justify-between">
         <span className="text-xs font-extrabold uppercase tracking-wider text-[#22c55e]">
-          {tab === 'layers'
-            ? 'Lakabyada & Basemap'
-            : tab === 'labels'
-            ? 'Sumadaha (Labels)'
+          {isMapStudioMode
+            ? 'Dejinta Khariidadda (Map)'
             : tab === 'legend'
             ? 'Fure (Legend)'
             : tab === 'north_arrow'
@@ -308,8 +944,50 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
         </button>
       </div>
 
+      {/* Unified Map Studio Sub-Tabs */}
+      {isMapStudioMode && (
+        <div className="px-3 py-2 border-b border-[#223250] grid grid-cols-3 gap-1 bg-[#070f1d]">
+          <button
+            type="button"
+            onClick={() => setMapSubTab('layers')}
+            className={`min-h-[34px] rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer ${
+              mapSubTab === 'layers'
+                ? 'bg-[#22c55e] text-[#060d18]'
+                : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Lakabyada</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapSubTab('labels')}
+            className={`min-h-[34px] rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer ${
+              mapSubTab === 'labels'
+                ? 'bg-[#22c55e] text-[#060d18]'
+                : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span>Sumadaha</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMapSubTab('clipping')}
+            className={`min-h-[34px] rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 cursor-pointer ${
+              mapSubTab === 'clipping'
+                ? 'bg-[#22c55e] text-[#060d18]'
+                : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
+            }`}
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>Clip</span>
+          </button>
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
-        {tab === 'layers' && (
+        {isMapStudioMode && mapSubTab === 'layers' && (
           <>
             {noMapNotice}
             {activeMapFrame && (
@@ -619,19 +1297,12 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                       </div>
                     ))}
                 </div>
-
-                <div className="pt-1 border-t border-[#223250]">
-                  <BoundaryClippingControlsPanel
-                    mapFrame={activeMapFrame}
-                    onUpdateElement={onUpdateElement}
-                  />
-                </div>
               </>
             )}
           </>
         )}
 
-        {tab === 'labels' && (
+        {isMapStudioMode && mapSubTab === 'labels' && (
           <>
             {noMapNotice}
             {activeMapFrame && (
@@ -817,6 +1488,18 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
           </>
         )}
 
+        {isMapStudioMode && mapSubTab === 'clipping' && (
+          <>
+            {noMapNotice}
+            {activeMapFrame && (
+              <BoundaryClippingControlsPanel
+                mapFrame={activeMapFrame}
+                onUpdateElement={onUpdateElement}
+              />
+            )}
+          </>
+        )}
+
         {tab === 'legend' && (
           <div className="space-y-3">
             <button
@@ -827,145 +1510,12 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
               <Plus className="w-4 h-4" />
               <span>Ku dar Legend Bogga</span>
             </button>
-
             {selectedLegend && (
-              <div className="space-y-3 pt-2 border-t border-[#223250]">
-                <div>
-                  <label className="text-[11px] text-[#a9b8d0]">Cinwaanka Legend</label>
-                  <input
-                    type="text"
-                    value={selectedLegend.title}
-                    onChange={(e) =>
-                      onUpdateElement(selectedLegend.id, (cur) =>
-                        cur.type === 'legend' ? { ...cur, title: e.target.value } : cur
-                      )
-                    }
-                    className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 text-xs"
-                  />
-                </div>
-
-                <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
-                  <span>La jaanqaad Khariidadda (Auto-sync)</span>
-                  <input
-                    type="checkbox"
-                    checked={selectedLegend.autoSyncWithMap}
-                    onChange={(e) =>
-                      onUpdateElement(selectedLegend.id, (cur) =>
-                        cur.type === 'legend'
-                          ? {
-                              ...cur,
-                              autoSyncWithMap: e.target.checked,
-                              entries: e.target.checked
-                                ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
-                                : cur.entries,
-                            }
-                          : cur
-                      )
-                    }
-                    className="w-4 h-4 accent-[#22c55e]"
-                  />
-                </label>
-
-                <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
-                  <span>Muuji Tirada (Feature Counts)</span>
-                  <input
-                    type="checkbox"
-                    checked={selectedLegend.showCounts}
-                    onChange={(e) =>
-                      onUpdateElement(selectedLegend.id, (cur) =>
-                        cur.type === 'legend' ? { ...cur, showCounts: e.target.checked } : cur
-                      )
-                    }
-                    className="w-4 h-4 accent-[#22c55e]"
-                  />
-                </label>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  {([1, 2] as const).map((cols) => (
-                    <button
-                      key={cols}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedLegend.id, (cur) =>
-                          cur.type === 'legend' ? { ...cur, columns: cols } : cur
-                        )
-                      }
-                      className={`min-h-[34px] rounded-lg font-bold cursor-pointer ${
-                        selectedLegend.columns === cols
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {cols} Tiir ({cols} Col)
-                    </button>
-                  ))}
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="font-bold text-[#a9b8d0]">Shayada Legend-ka</div>
-                  {(selectedLegend.autoSyncWithMap && activeMapFrame
-                    ? syncLegendEntriesWithMap(activeMapFrame, selectedLegend.entries)
-                    : selectedLegend.entries
-                  ).map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex items-center gap-2 rounded-xl bg-[#060d18] border border-[#223250] p-2"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={entry.visible}
-                        onChange={(e) =>
-                          onUpdateElement(selectedLegend.id, (cur) => {
-                            if (cur.type !== 'legend') return cur;
-                            const base =
-                              cur.autoSyncWithMap && activeMapFrame
-                                ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
-                                : cur.entries;
-                            return {
-                              ...cur,
-                              entries: base.map((it) =>
-                                it.id === entry.id ? { ...it, visible: e.target.checked } : it
-                              ),
-                            };
-                          })
-                        }
-                        className="w-4 h-4 accent-[#22c55e]"
-                      />
-                      <span
-                        className={`w-3.5 h-3.5 rounded shrink-0 border ${
-                          entry.symbolType === 'hatch' || entry.layerKey === 'half_plots_other'
-                            ? 'border-dashed'
-                            : ''
-                        }`}
-                        style={{
-                          backgroundColor: entry.color,
-                          borderColor: entry.strokeColor,
-                        }}
-                      />
-                      <input
-                        type="text"
-                        value={entry.label}
-                        onChange={(e) =>
-                          onUpdateElement(selectedLegend.id, (cur) => {
-                            if (cur.type !== 'legend') return cur;
-                            const base =
-                              cur.autoSyncWithMap && activeMapFrame
-                                ? syncLegendEntriesWithMap(activeMapFrame, cur.entries)
-                                : cur.entries;
-                            return {
-                              ...cur,
-                              entries: base.map((it) =>
-                                it.id === entry.id ? { ...it, label: e.target.value } : it
-                              ),
-                            };
-                          })
-                        }
-                        className="flex-1 min-w-0 bg-transparent text-xs outline-none border-b border-transparent focus:border-[#22c55e]"
-                      />
-                    </div>
-                  ))}
-                </div>
-              </div>
+              <LegendSpecificEditor
+                legend={selectedLegend}
+                activeMapFrame={activeMapFrame}
+                onUpdateElement={onUpdateElement}
+              />
             )}
           </div>
         )}
@@ -980,51 +1530,8 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
               <Plus className="w-4 h-4" />
               <span>Ku dar Calaamadda Waqooyiga</span>
             </button>
-
             {selectedNorth && (
-              <div className="space-y-3 pt-2 border-t border-[#223250]">
-                <label className="font-bold text-[#a9b8d0]">Habka (Style)</label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['classic', 'minimal', 'compass', 'modern'] as NorthArrowStyle[]).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedNorth.id, (cur) =>
-                          cur.type === 'north_arrow' ? { ...cur, style: st } : cur
-                        )
-                      }
-                      className={`min-h-[36px] rounded-xl font-bold capitalize cursor-pointer ${
-                        selectedNorth.style === st
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  ))}
-                </div>
-
-                <div>
-                  <label className="text-[11px] text-[#a9b8d0]">
-                    Wareejin (Rotation: {selectedNorth.rotationDeg}°)
-                  </label>
-                  <input
-                    type="range"
-                    min={-180}
-                    max={180}
-                    value={selectedNorth.rotationDeg}
-                    onChange={(e) =>
-                      onUpdateElement(selectedNorth.id, (cur) =>
-                        cur.type === 'north_arrow'
-                          ? { ...cur, rotationDeg: Number(e.target.value) }
-                          : cur
-                      )
-                    }
-                    className="w-full accent-[#22c55e]"
-                  />
-                </div>
-              </div>
+              <NorthArrowSpecificEditor north={selectedNorth} onUpdateElement={onUpdateElement} />
             )}
           </div>
         )}
@@ -1039,107 +1546,8 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
               <Plus className="w-4 h-4" />
               <span>Ku dar Scale Bar</span>
             </button>
-
             {selectedScale && (
-              <div className="space-y-3 pt-2 border-t border-[#223250]">
-                <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
-                  <span>Auto-sync Miisaanka Khariidadda</span>
-                  <input
-                    type="checkbox"
-                    checked={selectedScale.autoSyncScale}
-                    onChange={(e) =>
-                      onUpdateElement(selectedScale.id, (cur) =>
-                        cur.type === 'scale_bar'
-                          ? { ...cur, autoSyncScale: e.target.checked }
-                          : cur
-                      )
-                    }
-                    className="w-4 h-4 accent-[#22c55e]"
-                  />
-                </label>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['m', 'km', 'ft'] as ScaleBarUnit[]).map((u) => (
-                    <button
-                      key={u}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedScale.id, (cur) =>
-                          cur.type === 'scale_bar' ? { ...cur, units: u } : cur
-                        )
-                      }
-                      className={`min-h-[34px] rounded-lg font-bold uppercase cursor-pointer ${
-                        selectedScale.units === u
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {u}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(['alternating', 'line_ticks', 'double'] as ScaleBarStyle[]).map((st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedScale.id, (cur) =>
-                          cur.type === 'scale_bar' ? { ...cur, barStyle: st } : cur
-                        )
-                      }
-                      className={`min-h-[34px] rounded-lg font-bold text-[10px] cursor-pointer ${
-                        selectedScale.barStyle === st
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {st === 'alternating' ? 'Madow/Cad' : st === 'double' ? 'Laba-jiif' : 'Xariiq'}
-                    </button>
-                  ))}
-                </div>
-
-                {!selectedScale.autoSyncScale && (
-                  <div>
-                    <label className="text-[11px] text-[#a9b8d0]">
-                      Qayb kasta ({selectedScale.units})
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={selectedScale.manualSegmentLengthUnits}
-                      onChange={(e) =>
-                        onUpdateElement(selectedScale.id, (cur) =>
-                          cur.type === 'scale_bar'
-                            ? {
-                                ...cur,
-                                manualSegmentLengthUnits: Math.max(1, Number(e.target.value) || 25),
-                              }
-                            : cur
-                        )
-                      }
-                      className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 font-mono-numbers"
-                    />
-                  </div>
-                )}
-
-                <label className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2.5 cursor-pointer">
-                  <span>Muuji 1:N Scale Ratio</span>
-                  <input
-                    type="checkbox"
-                    checked={selectedScale.showRatioLabel}
-                    onChange={(e) =>
-                      onUpdateElement(selectedScale.id, (cur) =>
-                        cur.type === 'scale_bar'
-                          ? { ...cur, showRatioLabel: e.target.checked }
-                          : cur
-                      )
-                    }
-                    className="w-4 h-4 accent-[#22c55e]"
-                  />
-                </label>
-              </div>
+              <ScaleBarSpecificEditor scaleBar={selectedScale} onUpdateElement={onUpdateElement} />
             )}
           </div>
         )}
@@ -1187,34 +1595,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
             </div>
 
             {selectedStats && (
-              <div className="space-y-2 pt-2 border-t border-[#223250]">
-                <div className="font-bold text-[#a9b8d0]">Dooro Xogta ka Muuqata Sanduuqa:</div>
-                {STAT_OPTIONS.map((opt) => {
-                  const checked = selectedStats.selectedStatKeys.includes(opt.key);
-                  return (
-                    <label
-                      key={opt.key}
-                      className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2 cursor-pointer"
-                    >
-                      <span>{opt.label}</span>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={(e) =>
-                          onUpdateElement(selectedStats.id, (cur) => {
-                            if (cur.type !== 'stats') return cur;
-                            const nextKeys = e.target.checked
-                              ? [...cur.selectedStatKeys, opt.key]
-                              : cur.selectedStatKeys.filter((k) => k !== opt.key);
-                            return { ...cur, selectedStatKeys: nextKeys };
-                          })
-                        }
-                        className="w-4 h-4 accent-[#22c55e]"
-                      />
-                    </label>
-                  );
-                })}
-              </div>
+              <StatsSpecificEditor stats={selectedStats} onUpdateElement={onUpdateElement} />
             )}
           </div>
         )}
@@ -1242,31 +1623,6 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                 }}
               />
             </label>
-
-            {selectedElement?.type === 'image' && (
-              <div className="space-y-2 pt-2 border-t border-[#223250]">
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['contain', 'cover'] as const).map((fit) => (
-                    <button
-                      key={fit}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'image' ? { ...cur, objectFit: fit } : cur
-                        )
-                      }
-                      className={`min-h-[34px] rounded-lg font-bold capitalize cursor-pointer ${
-                        (selectedElement as ImageElement).objectFit === fit
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {fit}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>
@@ -1275,7 +1631,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
 };
 
 /* ============================================================================
- * Right Slide-Out Drawer (Properties, Text, Shape, Table)
+ * Right Slide-Out Drawer: Unified Insert Elements Hub & Context-Aware Inspector
  * ============================================================================ */
 
 interface RightDrawerContentProps {
@@ -1283,10 +1639,21 @@ interface RightDrawerContentProps {
   doc: PrintLayoutDocument;
   activePageId: string;
   selectedElement: LayoutElement | null;
+  activeMapFrame?: MapFrameElement | null;
   onClose: () => void;
   onSelectElement: (id: string) => void;
   onUpdateElement: (elementId: string, updater: (el: LayoutElement) => LayoutElement) => void;
   onDeleteElement: (elementId: string) => void;
+  onDuplicateElement?: (elementId: string) => void;
+  onOpenMapStudio?: (sub?: 'layers' | 'labels' | 'clipping') => void;
+  onZoomMapExtent?: (mapId: string, factor: number) => void;
+  onResetMapExtent?: (mapId: string) => void;
+  onInsertLegend?: () => void;
+  onInsertNorthArrow?: () => void;
+  onInsertScaleBar?: () => void;
+  onInsertStats?: (keys?: GisStatKey[]) => void;
+  onInsertMetadata?: (kind: 'page_title' | 'footer' | 'date' | 'location') => void;
+  onInsertImage?: (srcDataUrl: string, alt: string, isLogo?: boolean) => void;
   onInsertText: () => void;
   onInsertShape: (kind: ShapeKind) => void;
   onInsertTable: (mode: 'manual' | 'gis_blocks' | 'gis_plots') => void;
@@ -1298,10 +1665,21 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
   doc,
   activePageId,
   selectedElement,
+  activeMapFrame = null,
   onClose,
   onSelectElement,
   onUpdateElement,
   onDeleteElement,
+  onDuplicateElement,
+  onOpenMapStudio,
+  onZoomMapExtent,
+  onResetMapExtent,
+  onInsertLegend,
+  onInsertNorthArrow,
+  onInsertScaleBar,
+  onInsertStats,
+  onInsertMetadata,
+  onInsertImage,
   onInsertText,
   onInsertShape,
   onInsertTable,
@@ -1314,9 +1692,11 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
 
   return (
     <div className="flex flex-col h-full text-[#e8eef7]">
-      <div className="px-3.5 py-3 border-b border-[#223250] flex items-center justify-between">
+      <div className="px-3.5 py-2.5 border-b border-[#223250] flex items-center justify-between">
         <span className="text-xs font-extrabold uppercase tracking-wider text-[#22c55e]">
-          {tab === 'text'
+          {tab === 'insert'
+            ? 'Ku dar Shay (Elements)'
+            : tab === 'text'
             ? 'Qoraal (Text)'
             : tab === 'shape'
             ? 'Qaababka (Shapes)'
@@ -1328,12 +1708,184 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
           type="button"
           onClick={onClose}
           className="min-h-[36px] min-w-[36px] rounded-lg flex items-center justify-center text-[#a9b8d0] hover:text-white hover:bg-[#162238] cursor-pointer"
+          aria-label="Xir"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-xs">
+        {/* UNIFIED INSERT ELEMENTS HUB */}
+        {tab === 'insert' && (
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#a9b8d0]">
+                Qaybaha Khariidadda (Cartographic)
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {onInsertLegend && (
+                  <button
+                    type="button"
+                    onClick={onInsertLegend}
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <List className="w-4 h-4 text-[#22c55e] shrink-0" />
+                    <span className="truncate">Legend</span>
+                  </button>
+                )}
+                {onInsertNorthArrow && (
+                  <button
+                    type="button"
+                    onClick={onInsertNorthArrow}
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <Compass className="w-4 h-4 text-[#22c55e] shrink-0" />
+                    <span className="truncate">Waqooyi</span>
+                  </button>
+                )}
+                {onInsertScaleBar && (
+                  <button
+                    type="button"
+                    onClick={onInsertScaleBar}
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <Ruler className="w-4 h-4 text-[#22c55e] shrink-0" />
+                    <span className="truncate">Miisaanka</span>
+                  </button>
+                )}
+                {onInsertStats && (
+                  <button
+                    type="button"
+                    onClick={() => onInsertStats()}
+                    className="min-h-[42px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center gap-2 cursor-pointer"
+                  >
+                    <BarChart3 className="w-4 h-4 text-[#22c55e] shrink-0" />
+                    <span className="truncate">Xog GIS</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-[#223250]">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#a9b8d0]">
+                Qoraal &amp; Cinwaanno (Text &amp; Metadata)
+              </div>
+              <button
+                type="button"
+                onClick={onInsertText}
+                className="w-full min-h-[40px] rounded-xl bg-[#22c55e] text-[#060d18] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Type className="w-4 h-4" />
+                <span>+ Qoraal Cusub (Text)</span>
+              </button>
+              {onInsertMetadata && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onInsertMetadata('page_title')}
+                    className="min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                  >
+                    + Cinwaan
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInsertMetadata('footer')}
+                    className="min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                  >
+                    + Footer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInsertMetadata('date')}
+                    className="min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                  >
+                    + Taariikh
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onInsertMetadata('location')}
+                    className="min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                  >
+                    + Goobta
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-2 pt-2 border-t border-[#223250]">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#a9b8d0]">
+                Qaabab, Jadwal &amp; Sawir (Graphics)
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onInsertShape('rectangle')}
+                  className="min-h-[38px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  <Shapes className="w-3.5 h-3.5 text-[#22c55e]" />
+                  <span>Afar-gees</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInsertShape('circle')}
+                  className="min-h-[38px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                >
+                  + Goobo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInsertShape('line')}
+                  className="min-h-[38px] rounded-xl bg-[#060d18] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                >
+                  + Xariiq
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onInsertTable('gis_blocks')}
+                  className="min-h-[40px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <TableIcon className="w-3.5 h-3.5 text-[#22c55e]" />
+                  <span>+ Blocks Table</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onInsertTable('manual')}
+                  className="min-h-[40px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                >
+                  + Jadwal Madhan
+                </button>
+              </div>
+
+              {onInsertImage && (
+                <label className="w-full min-h-[42px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold flex items-center justify-center gap-2 cursor-pointer">
+                  <ImagePlus className="w-4 h-4 text-[#22c55e]" />
+                  <span>Soo Geli Sawir ama Logo</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          onInsertImage(reader.result, file.name, /logo/i.test(file.name));
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+        )}
+
         {tab === 'text' && (
           <div className="space-y-3">
             <button
@@ -1344,78 +1896,11 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
               <Plus className="w-4 h-4" />
               <span>Ku dar Qoraal Cusub</span>
             </button>
-
             {(selectedElement?.type === 'text' || selectedElement?.type === 'metadata') && (
-              <div className="space-y-2.5 pt-2 border-t border-[#223250]">
-                <textarea
-                  rows={3}
-                  value={(selectedElement as TextElement | MetadataElement).text}
-                  onChange={(e) =>
-                    onUpdateElement(selectedElement.id, (cur) =>
-                      cur.type === 'text' || cur.type === 'metadata'
-                        ? { ...cur, text: e.target.value, ...(cur.type === 'metadata' ? { autoValue: false } : {}) }
-                        : cur
-                    )
-                  }
-                  className="w-full rounded-xl bg-[#060d18] border border-[#223250] p-2.5 text-xs"
-                />
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] text-[#a9b8d0]">Cabbir (pt)</label>
-                    <input
-                      type="number"
-                      min={6}
-                      max={48}
-                      value={(selectedElement as TextElement | MetadataElement).fontSizePt}
-                      onChange={(e) =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'text' || cur.type === 'metadata'
-                            ? { ...cur, fontSizePt: Number(e.target.value) || 10 }
-                            : cur
-                        )
-                      }
-                      className="w-full min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] px-2.5 mt-4">
-                    <span>Midab</span>
-                    <input
-                      type="color"
-                      value={(selectedElement as TextElement | MetadataElement).textColor}
-                      onChange={(e) =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'text' || cur.type === 'metadata'
-                            ? { ...cur, textColor: e.target.value }
-                            : cur
-                        )
-                      }
-                      className="w-7 h-6 bg-transparent cursor-pointer"
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {(['left', 'center', 'right'] as const).map((al) => (
-                    <button
-                      key={al}
-                      type="button"
-                      onClick={() =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'text' || cur.type === 'metadata'
-                            ? { ...cur, textAlign: al }
-                            : cur
-                        )
-                      }
-                      className={`min-h-[32px] rounded-lg font-bold capitalize cursor-pointer ${
-                        (selectedElement as TextElement | MetadataElement).textAlign === al
-                          ? 'bg-[#22c55e] text-[#060d18]'
-                          : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
-                      }`}
-                    >
-                      {al}
-                    </button>
-                  ))}
-                </div>
-              </div>
+              <TextSpecificEditor
+                el={selectedElement as TextElement | MetadataElement}
+                onUpdateElement={onUpdateElement}
+              />
             )}
           </div>
         )}
@@ -1445,42 +1930,11 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                 + Xariiq
               </button>
             </div>
-
             {selectedElement?.type === 'shape' && (
-              <div className="space-y-2.5 pt-2 border-t border-[#223250]">
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2">
-                    <span>Buuxi (Fill)</span>
-                    <input
-                      type="color"
-                      value={
-                        (selectedElement as ShapeElement).fillColor.startsWith('#')
-                          ? (selectedElement as ShapeElement).fillColor
-                          : '#22c55e'
-                      }
-                      onChange={(e) =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'shape' ? { ...cur, fillColor: e.target.value } : cur
-                        )
-                      }
-                      className="w-7 h-6 bg-transparent cursor-pointer"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] p-2">
-                    <span>Xariiqda</span>
-                    <input
-                      type="color"
-                      value={(selectedElement as ShapeElement).strokeColor}
-                      onChange={(e) =>
-                        onUpdateElement(selectedElement.id, (cur) =>
-                          cur.type === 'shape' ? { ...cur, strokeColor: e.target.value } : cur
-                        )
-                      }
-                      className="w-7 h-6 bg-transparent cursor-pointer"
-                    />
-                  </div>
-                </div>
-              </div>
+              <ShapeSpecificEditor
+                shape={selectedElement as ShapeElement}
+                onUpdateElement={onUpdateElement}
+              />
             )}
           </div>
         )}
@@ -1501,40 +1955,11 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
             >
               + Jadwal Madhan (Manual)
             </button>
-
             {selectedElement?.type === 'table' && (
-              <div className="space-y-2 pt-2 border-t border-[#223250]">
-                <div>
-                  <label className="text-[11px] text-[#a9b8d0]">Cinwaanka Jadwalka</label>
-                  <input
-                    type="text"
-                    value={(selectedElement as TableElement).title || ''}
-                    onChange={(e) =>
-                      onUpdateElement(selectedElement.id, (cur) =>
-                        cur.type === 'table' ? { ...cur, title: e.target.value } : cur
-                      )
-                    }
-                    className="w-full min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5"
-                  />
-                </div>
-                <div className="text-[11px] text-[#a9b8d0]">Safafka (Rows · kala saar `,`):</div>
-                {(selectedElement as TableElement).rows.slice(0, 6).map((row, rIdx) => (
-                  <input
-                    key={rIdx}
-                    type="text"
-                    value={row.join(', ')}
-                    onChange={(e) => {
-                      const cells = e.target.value.split(',').map((s) => s.trim());
-                      onUpdateElement(selectedElement.id, (cur) => {
-                        if (cur.type !== 'table') return cur;
-                        const nextRows = cur.rows.map((r, idx) => (idx === rIdx ? cells : r));
-                        return { ...cur, rows: nextRows };
-                      });
-                    }}
-                    className="w-full min-h-[32px] rounded-lg bg-[#060d18] border border-[#223250] px-2 font-mono-numbers text-[11px]"
-                  />
-                ))}
-              </div>
+              <TableSpecificEditor
+                table={selectedElement as TableElement}
+                onUpdateElement={onUpdateElement}
+              />
             )}
           </div>
         )}
@@ -1543,7 +1968,7 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
           <div className="space-y-3">
             {selectedElement ? (
               <>
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-[#060d18] border border-[#223250] p-2.5">
+                <div className="flex items-center justify-between gap-1.5 rounded-xl bg-[#060d18] border border-[#223250] p-2">
                   <input
                     type="text"
                     value={selectedElement.name}
@@ -1553,8 +1978,25 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                         name: e.target.value,
                       }))
                     }
-                    className="flex-1 min-w-0 bg-transparent font-bold outline-none"
+                    className="flex-1 min-w-0 bg-transparent font-bold outline-none px-1"
                   />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateElement(selectedElement.id, (cur) => ({
+                        ...cur,
+                        visible: !cur.visible,
+                      }))
+                    }
+                    className="p-1.5 rounded-lg bg-[#111b2e] hover:text-[#22c55e] cursor-pointer"
+                    title={selectedElement.visible ? 'Qari' : 'Muuji'}
+                  >
+                    {selectedElement.visible ? (
+                      <Eye className="w-3.5 h-3.5 text-[#22c55e]" />
+                    ) : (
+                      <EyeOff className="w-3.5 h-3.5 text-[#94a3b8]" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -1572,8 +2014,19 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                       <Unlock className="w-3.5 h-3.5" />
                     )}
                   </button>
+                  {onDuplicateElement && (
+                    <button
+                      type="button"
+                      onClick={() => onDuplicateElement(selectedElement.id)}
+                      className="p-1.5 rounded-lg bg-[#111b2e] hover:text-[#22c55e] cursor-pointer"
+                      title="Nuqul ka samee shaygan"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
+                {/* Position & Size */}
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[11px] text-[#a9b8d0]">X ({unit})</label>
@@ -1657,7 +2110,130 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5">
+                {/* Context-Aware Type-Specific Inspector */}
+                {selectedElement.type === 'map' && (
+                  <div className="space-y-2.5 pt-2 border-t border-[#223250]">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#22c55e] text-[11px]">Khariidadda (Map)</span>
+                      {onOpenMapStudio && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenMapStudio('layers')}
+                          className="px-2 py-1 rounded-lg bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] text-[10px] font-bold text-[#22c55e] cursor-pointer"
+                        >
+                          Lakabyada &amp; Sumadaha
+                        </button>
+                      )}
+                    </div>
+                    {onZoomMapExtent && onResetMapExtent && (
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onZoomMapExtent(selectedElement.id, 1.25)}
+                          className="min-h-[34px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                        >
+                          Zoom +
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onZoomMapExtent(selectedElement.id, 0.8)}
+                          className="min-h-[34px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                        >
+                          Zoom -
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onResetMapExtent(selectedElement.id)}
+                          className="min-h-[34px] rounded-xl bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] font-bold cursor-pointer"
+                        >
+                          Buuxso
+                        </button>
+                      </div>
+                    )}
+                    <BoundaryClippingControlsPanel
+                      mapFrame={selectedElement as MapFrameElement}
+                      onUpdateElement={onUpdateElement}
+                    />
+                  </div>
+                )}
+
+                {selectedElement.type === 'legend' && (
+                  <LegendSpecificEditor
+                    legend={selectedElement as LegendElement}
+                    activeMapFrame={activeMapFrame}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'north_arrow' && (
+                  <NorthArrowSpecificEditor
+                    north={selectedElement as NorthArrowElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'scale_bar' && (
+                  <ScaleBarSpecificEditor
+                    scaleBar={selectedElement as ScaleBarElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'stats' && (
+                  <StatsSpecificEditor
+                    stats={selectedElement as StatsElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {(selectedElement.type === 'text' || selectedElement.type === 'metadata') && (
+                  <TextSpecificEditor
+                    el={selectedElement as TextElement | MetadataElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'shape' && (
+                  <ShapeSpecificEditor
+                    shape={selectedElement as ShapeElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'table' && (
+                  <TableSpecificEditor
+                    table={selectedElement as TableElement}
+                    onUpdateElement={onUpdateElement}
+                  />
+                )}
+
+                {selectedElement.type === 'image' && (
+                  <div className="space-y-2 pt-2 border-t border-[#223250]">
+                    <div className="font-bold text-[#22c55e] text-[11px]">Dejinta Sawirka</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['contain', 'cover'] as const).map((fit) => (
+                        <button
+                          key={fit}
+                          type="button"
+                          onClick={() =>
+                            onUpdateElement(selectedElement.id, (cur) =>
+                              cur.type === 'image' ? { ...cur, objectFit: fit } : cur
+                            )
+                          }
+                          className={`min-h-[34px] rounded-lg font-bold capitalize cursor-pointer ${
+                            (selectedElement as ImageElement).objectFit === fit
+                              ? 'bg-[#22c55e] text-[#060d18]'
+                              : 'bg-[#060d18] border border-[#223250] text-[#a9b8d0]'
+                          }`}
+                        >
+                          {fit}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-[#223250]">
                   <button
                     type="button"
                     onClick={() => onReorderZIndex(selectedElement.id, 'front')}
@@ -1682,15 +2258,6 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
                   <Trash2 className="w-4 h-4" />
                   <span>Ka tirtir Bogga</span>
                 </button>
-
-                {selectedElement.type === 'map' && (
-                  <div className="pt-1 border-t border-[#223250]">
-                    <BoundaryClippingControlsPanel
-                      mapFrame={selectedElement as MapFrameElement}
-                      onUpdateElement={onUpdateElement}
-                    />
-                  </div>
-                )}
               </>
             ) : (
               <p className="text-[#a9b8d0] rounded-xl bg-[#060d18] border border-[#223250] p-3">
@@ -1702,19 +2269,37 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
               <div className="space-y-1.5 pt-2 border-t border-[#223250]">
                 <div className="font-bold text-[#a9b8d0]">Shayada Bogga ({pageElements.length})</div>
                 {pageElements.map((item) => (
-                  <button
+                  <div
                     key={item.id}
-                    type="button"
-                    onClick={() => onSelectElement(item.id)}
-                    className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between text-left cursor-pointer ${
+                    className={`w-full min-h-[36px] px-2.5 rounded-xl flex items-center justify-between gap-2 ${
                       item.id === selectedElement?.id
                         ? 'bg-[#22c55e]/20 border border-[#22c55e]/60 text-[#22c55e]'
                         : 'bg-[#060d18] border border-[#223250] text-[#e8eef7]'
                     }`}
                   >
-                    <span className="truncate font-semibold">{item.name}</span>
-                    <span className="text-[10px] uppercase text-[#a9b8d0]">{item.type}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectElement(item.id)}
+                      className="flex-1 min-w-0 text-left flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="truncate font-semibold">{item.name}</span>
+                      <span className="text-[10px] uppercase text-[#a9b8d0] shrink-0">{item.type}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateElement(item.id, (cur) => ({ ...cur, visible: !cur.visible }))
+                      }
+                      className="p-1 rounded hover:bg-[#111b2e] text-[#a9b8d0] shrink-0 cursor-pointer"
+                      title={item.visible ? 'Qari' : 'Muuji'}
+                    >
+                      {item.visible ? (
+                        <Eye className="w-3.5 h-3.5 text-[#22c55e]" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5 text-[#64748B]" />
+                      )}
+                    </button>
+                  </div>
                 ))}
               </div>
             )}
@@ -1731,10 +2316,14 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
 
 interface MoreAndPageSetupModalProps {
   isOpen: boolean;
+  initialTab?: 'page' | 'layouts';
   doc: PrintLayoutDocument;
+  activePageId?: string;
   projectLayouts: PrintLayoutDocument[];
   onClose: () => void;
   onUpdatePageConfig: (cfg: PrintPageConfig) => void;
+  onRenamePage?: (pageId: string, name: string) => void;
+  onDeletePage?: (pageId: string) => void;
   onRenameCurrentLayout: (name: string) => void;
   onCreateNewBlankLayout: () => void;
   onSaveAsNewLayout: (newName: string) => void;
@@ -1745,10 +2334,14 @@ interface MoreAndPageSetupModalProps {
 
 export const PrintLayoutMoreModal: React.FC<MoreAndPageSetupModalProps> = ({
   isOpen,
+  initialTab = 'page',
   doc,
+  activePageId,
   projectLayouts,
   onClose,
   onUpdatePageConfig,
+  onRenamePage,
+  onDeletePage,
   onRenameCurrentLayout,
   onCreateNewBlankLayout,
   onSaveAsNewLayout,
@@ -1756,12 +2349,21 @@ export const PrintLayoutMoreModal: React.FC<MoreAndPageSetupModalProps> = ({
   onDuplicateLayout,
   onDeleteLayout,
 }) => {
-  const [activeTab, setActiveTab] = useState<'page' | 'layouts'>('page');
+  const [activeTab, setActiveTab] = useState<'page' | 'layouts'>(initialTab);
   const [saveAsName, setSaveAsName] = useState(`${doc.name} (Nuqul)`);
   const [renameVal, setRenameVal] = useState(doc.name);
 
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab);
+      setRenameVal(doc.name);
+      setSaveAsName(`${doc.name} (Nuqul)`);
+    }
+  }, [isOpen, initialTab, doc.name]);
+
   if (!isOpen) return null;
   const dims = getPageDimensionsMm(doc.pageConfig);
+  const activePage = doc.pages.find((p) => p.id === activePageId) || doc.pages[0] || null;
 
   return (
     <div
@@ -1918,7 +2520,49 @@ export const PrintLayoutMoreModal: React.FC<MoreAndPageSetupModalProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2 pt-1 border-t border-[#223250]">
+              {/* Page Margins (mm) & Background Color */}
+              <div className="space-y-2 pt-2 border-t border-[#223250]">
+                <label className="font-bold text-[#a9b8d0] block">Geesaha Bogga (Margins mm)</label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['top', 'right', 'bottom', 'left'] as const).map((side) => (
+                    <div key={side}>
+                      <span className="text-[10px] text-[#94a3b8] capitalize block mb-0.5">
+                        {side === 'top' ? 'Sare' : side === 'right' ? 'Midig' : side === 'bottom' ? 'Hoos' : 'Bidix'}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={40}
+                        value={doc.pageConfig.marginsMm[side]}
+                        onChange={(e) =>
+                          onUpdatePageConfig({
+                            ...doc.pageConfig,
+                            marginsMm: {
+                              ...doc.pageConfig.marginsMm,
+                              [side]: Math.max(0, Math.min(40, Number(e.target.value) || 0)),
+                            },
+                          })
+                        }
+                        className="w-full min-h-[34px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers text-center"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex items-center justify-between rounded-xl bg-[#060d18] border border-[#223250] px-3 py-2">
+                  <span className="font-bold text-[#a9b8d0]">Midabka Warqadda (Background)</span>
+                  <input
+                    type="color"
+                    value={doc.pageConfig.backgroundColor || '#FFFFFF'}
+                    onChange={(e) =>
+                      onUpdatePageConfig({ ...doc.pageConfig, backgroundColor: e.target.value })
+                    }
+                    className="w-8 h-6 bg-transparent cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-[#223250]">
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="font-bold">Muuji Shabaqa Bogga (Editor Grid)</span>
                   <input
@@ -1930,6 +2574,24 @@ export const PrintLayoutMoreModal: React.FC<MoreAndPageSetupModalProps> = ({
                     className="w-4 h-4 accent-[#22c55e]"
                   />
                 </label>
+                {doc.pageConfig.showGrid && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#a9b8d0]">Fogaanta Shabaqa (mm)</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={50}
+                      value={doc.pageConfig.gridSpacingMm}
+                      onChange={(e) =>
+                        onUpdatePageConfig({
+                          ...doc.pageConfig,
+                          gridSpacingMm: Math.max(2, Math.min(50, Number(e.target.value) || 10)),
+                        })
+                      }
+                      className="w-20 min-h-[32px] rounded-xl bg-[#060d18] border border-[#223250] px-2 font-mono-numbers text-center"
+                    />
+                  </div>
+                )}
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="font-bold">Hagaha Toosinta (Alignment Guides)</span>
                   <input
@@ -1945,6 +2607,32 @@ export const PrintLayoutMoreModal: React.FC<MoreAndPageSetupModalProps> = ({
                   />
                 </label>
               </div>
+
+              {activePage && (onRenamePage || (onDeletePage && doc.pages.length > 1)) && (
+                <div className="space-y-2 pt-2 border-t border-[#223250]">
+                  <label className="font-bold text-[#a9b8d0] block">Bogga Hadda ({activePage.name})</label>
+                  <div className="flex items-center gap-2">
+                    {onRenamePage && (
+                      <input
+                        type="text"
+                        value={activePage.name}
+                        onChange={(e) => onRenamePage(activePage.id, e.target.value)}
+                        className="flex-1 min-h-[36px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 text-xs"
+                      />
+                    )}
+                    {onDeletePage && doc.pages.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onDeletePage(activePage.id)}
+                        className="min-h-[36px] px-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Tirtir Bogga</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <div className="space-y-3">

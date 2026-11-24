@@ -159,6 +159,22 @@ export function doesSubdivisionHaveGeometry(state: LandSubdivisionState | null |
 }
 
 /**
+ * Checks whether a LandSubdivisionState holds any GIS layer (boundary, blocks/plots, sample, wadis, roads, special areas, or extra overlays).
+ */
+export function hasAnySubdivisionLayers(state: LandSubdivisionState | null | undefined): boolean {
+  if (!state) return false;
+  if (doesSubdivisionHaveGeometry(state)) return true;
+  if (Array.isArray(state.boundaryItems) && state.boundaryItems.length > 0) return true;
+  if (Array.isArray(state.sampleCandidates) && state.sampleCandidates.length > 0) return true;
+  if (Array.isArray(state.wadiItems) && state.wadiItems.length > 0) return true;
+  if (Array.isArray(state.roadItems) && state.roadItems.length > 0) return true;
+  if (Array.isArray(state.specialAreaItems) && state.specialAreaItems.length > 0) return true;
+  if (Array.isArray(state.extraOverlayLayers) && state.extraOverlayLayers.length > 0) return true;
+  if (Array.isArray(state.specialRoads) && state.specialRoads.length > 0) return true;
+  return false;
+}
+
+/**
  * Safely hydrates a per-case LandSubdivisionState WITHOUT injecting sample geometry
  * when the case is mapless!
  */
@@ -168,8 +184,34 @@ export function hydrateCaseSubdivisionSnapshot(raw: any, hasMapFlag?: boolean): 
   if (!raw || typeof raw !== 'object') {
     return empty;
   }
+  const hasPartialNonBoundaryLayers =
+    (Array.isArray(raw.sampleCandidates) && raw.sampleCandidates.length > 0) ||
+    (Array.isArray(raw.wadiItems) && raw.wadiItems.length > 0) ||
+    (Array.isArray(raw.roadItems) && raw.roadItems.length > 0) ||
+    (Array.isArray(raw.specialAreaItems) && raw.specialAreaItems.length > 0) ||
+    (Array.isArray(raw.extraOverlayLayers) && raw.extraOverlayLayers.length > 0) ||
+    (Array.isArray(raw.specialRoads) && raw.specialRoads.length > 0);
   if (hasMapFlag === false) {
-    return empty;
+    if (!hasPartialNonBoundaryLayers) {
+      return empty;
+    }
+    return {
+      ...empty,
+      sampleCustom: Boolean(raw.sampleCustom),
+      sampleCandidates: Array.isArray(raw.sampleCandidates) ? raw.sampleCandidates : [],
+      sampleFileName: typeof raw.sampleFileName === 'string' ? raw.sampleFileName : empty.sampleFileName,
+      selectedSampleIndex: typeof raw.selectedSampleIndex === 'number' ? raw.selectedSampleIndex : -1,
+      specialAreaItems: Array.isArray(raw.specialAreaItems) ? raw.specialAreaItems : [],
+      specialAreaFileName:
+        typeof raw.specialAreaFileName === 'string' ? raw.specialAreaFileName : empty.specialAreaFileName,
+      wadiItems: Array.isArray(raw.wadiItems) ? raw.wadiItems : [],
+      wadiFileName: typeof raw.wadiFileName === 'string' ? raw.wadiFileName : '',
+      roadItems: Array.isArray(raw.roadItems) ? raw.roadItems : [],
+      roadFileName: typeof raw.roadFileName === 'string' ? raw.roadFileName : '',
+      extraOverlayLayers: Array.isArray(raw.extraOverlayLayers) ? raw.extraOverlayLayers : [],
+      specialRoads: Array.isArray(raw.specialRoads) ? raw.specialRoads : [],
+      params: { ...empty.params, ...(raw.params || {}) },
+    };
   }
   const bItems = Array.isArray(raw.boundaryItems) ? raw.boundaryItems : [];
   const prebuilt = raw.prebuiltSubdivision || null;
@@ -288,7 +330,8 @@ export function hydrateSavedCasesArray(rawList: any): SavedInheritanceCase[] {
       fullPlotsCount: Number(raw.fullPlotsCount || 0),
       validHalfPlotsCount: Number(raw.validHalfPlotsCount || 0),
       clippedPlotsCount: Number(raw.clippedPlotsCount || 0),
-      landSubdivisionSnapshot: hasMap ? snap : createEmptyLandSubdivisionState(),
+      landSubdivisionSnapshot:
+        hasMap || hasAnySubdivisionLayers(snap) ? snap : createEmptyLandSubdivisionState(),
       changeHistory: Array.isArray(raw.changeHistory) ? raw.changeHistory : [],
     });
   });

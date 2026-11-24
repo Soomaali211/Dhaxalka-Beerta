@@ -1,27 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
-  Compass,
+  ArrowDown,
+  ArrowUp,
+  Copy,
   FilePlus,
+  FolderOpen,
   Hand,
-  Image as ImageIcon,
   Layers,
-  List,
+  Lock,
   MapPin,
   Maximize2,
-  MoreHorizontal,
   MousePointer2,
+  Plus,
   Printer,
   Redo2,
-  Ruler,
   Save,
-  Shapes,
+  Settings2,
   SlidersHorizontal,
-  Table as TableIcon,
-  Tag,
   Trash2,
-  Type,
   Undo2,
+  Unlock,
   Wand2,
   ZoomIn,
   ZoomOut,
@@ -29,7 +27,6 @@ import {
 import { SavedInheritanceCase } from '../types/inheritance';
 import { LandSubdivisionState, SubdivisionComputationResult } from '../types/landSubdivision';
 import {
-  GisStatKey,
   LayoutElement,
   MapFrameElement,
   PrintExportFormat,
@@ -54,6 +51,7 @@ import {
   createTableElement,
   createTextElement,
   deletePrintLayout,
+  duplicateLayoutElement,
   duplicatePrintLayout,
   getLayoutsForProject,
   getPageDimensionsMm,
@@ -160,7 +158,14 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
       setHistory(createLayoutHistory(blank));
       setActivePageId(blank.pages[0].id);
     }
-  }, [activeCaseId, initialLayoutIdToOpen, history.present.projectId, history.present.elements.length, history.past.length, savedCases]);
+  }, [
+    activeCaseId,
+    initialLayoutIdToOpen,
+    history.present.projectId,
+    history.present.elements.length,
+    history.past.length,
+    savedCases,
+  ]);
 
   const [activePageId, setActivePageId] = useState<string>(
     () => history.present.pages[0]?.id || ''
@@ -176,6 +181,7 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
   const [zoom, setZoom] = useState<number>(1);
   const [isZoomStripOpen, setIsZoomStripOpen] = useState<boolean>(false);
   const [isMoreModalOpen, setIsMoreModalOpen] = useState<boolean>(false);
+  const [moreModalTab, setMoreModalTab] = useState<'page' | 'layouts'>('page');
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
@@ -188,8 +194,11 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     const updateSize = () => {
       const w = el.clientWidth;
       if (w > 120) {
-        // Leave comfortable breathing room for left & right icon rails on mobile
-        const fitWidth = Math.max(210, Math.min(720, w - (isApkMobileMode || w < 640 ? 96 : 160)));
+        // Leave comfortable breathing room for compact left & right icon rails on mobile
+        const fitWidth = Math.max(
+          210,
+          Math.min(720, w - (isApkMobileMode || w < 640 ? 96 : 160))
+        );
         setViewportWidthPx(fitWidth);
       }
     };
@@ -240,7 +249,10 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
       tileDataUrlCache: preloadedTileCache,
     })
       .then((nextCache) => {
-        if (!cancelled && Object.keys(nextCache).length > Object.keys(preloadedTileCache).length) {
+        if (
+          !cancelled &&
+          Object.keys(nextCache).length > Object.keys(preloadedTileCache).length
+        ) {
           setPreloadedTileCache(nextCache);
         }
       })
@@ -272,7 +284,9 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
 
   const activeMapFrame = useMemo(() => {
     if (selectedElement?.type === 'map') return selectedElement as MapFrameElement;
-    return (pageElements.find((el) => el.type === 'map') as MapFrameElement | undefined) || null;
+    return (
+      (pageElements.find((el) => el.type === 'map') as MapFrameElement | undefined) || null
+    );
   }, [selectedElement, pageElements]);
 
   const toggleLeftPanel = (tab: LeftPanelTab) => {
@@ -335,6 +349,14 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
   const handleInsertElement = (el: LayoutElement) => {
     commitDoc({ ...doc, elements: [...doc.elements, el] });
     setSelectedElementId(el.id);
+    setActiveTool('select');
+  };
+
+  const handleDuplicateElement = (targetId: string) => {
+    const duplicated = duplicateLayoutElement(doc.elements, targetId, resolvedPageId);
+    if (!duplicated) return;
+    commitDoc({ ...doc, elements: [...doc.elements, duplicated] });
+    setSelectedElementId(duplicated.id);
     setActiveTool('select');
   };
 
@@ -419,6 +441,26 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     setSelectedElementId(null);
   };
 
+  const handleRenamePage = (pageId: string, name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    commitDoc({
+      ...doc,
+      pages: doc.pages.map((p) => (p.id === pageId ? { ...p, name: clean } : p)),
+    });
+  };
+
+  const handleDeletePage = (pageId: string) => {
+    if (doc.pages.length <= 1) return;
+    const nextPages = doc.pages.filter((p) => p.id !== pageId);
+    const nextElements = doc.elements.filter((el) => el.pageId !== pageId);
+    commitDoc({ ...doc, pages: nextPages, elements: nextElements });
+    if (resolvedPageId === pageId) {
+      setActivePageId(nextPages[0]?.id || '');
+      setSelectedElementId(null);
+    }
+  };
+
   const handleSaveLayout = () => {
     const nextAll = upsertPrintLayout(allPrintLayouts, doc);
     onUpdateAllPrintLayouts(nextAll);
@@ -446,33 +488,103 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     }
   };
 
-  const dimsMm = getPageDimensionsMm(doc.pageConfig);
+  const insertLegend = () =>
+    handleInsertElement(
+      createLegendElement({
+        pageId: resolvedPageId,
+        linkedMapFrame: activeMapFrame,
+        existingElements: doc.elements,
+      })
+    );
 
-  const LEFT_RAIL_BUTTONS: { id: LeftPanelTab; label: string; icon: typeof Layers }[] = [
-    { id: 'layers', label: 'Lakabyada', icon: Layers },
-    { id: 'labels', label: 'Sumadaha', icon: Tag },
-    { id: 'legend', label: 'Legend', icon: List },
-    { id: 'north_arrow', label: 'Waqooyi', icon: Compass },
-    { id: 'scale_bar', label: 'Miisaanka', icon: Ruler },
-    { id: 'map_info', label: 'Xog GIS', icon: BarChart3 },
-    { id: 'image', label: 'Sawir', icon: ImageIcon },
-  ];
+  const insertNorthArrow = () =>
+    handleInsertElement(
+      createNorthArrowElement({
+        pageId: resolvedPageId,
+        linkedMapFrame: activeMapFrame,
+        existingElements: doc.elements,
+      })
+    );
+
+  const insertScaleBar = () =>
+    handleInsertElement(
+      createScaleBarElement({
+        pageId: resolvedPageId,
+        linkedMapFrame: activeMapFrame,
+        existingElements: doc.elements,
+      })
+    );
+
+  const insertStats = (keys?: Parameters<typeof createStatsElement>[0]['selectedStatKeys']) =>
+    handleInsertElement(
+      createStatsElement({
+        pageId: resolvedPageId,
+        linkedMapFrame: activeMapFrame,
+        existingElements: doc.elements,
+        selectedStatKeys: keys,
+      })
+    );
+
+  const insertMetadata = (kind: 'page_title' | 'footer' | 'date' | 'location') => {
+    const activeProject = savedCases.find((c) => c.id === activeCaseId);
+    const defText =
+      kind === 'page_title'
+        ? activeProject?.caseName || 'Khariidadda Beerta'
+        : kind === 'footer'
+        ? `Tixraac: ${activeProject?.referenceNumber || 'GIS-01'}`
+        : kind === 'date'
+        ? new Date().toISOString().slice(0, 10)
+        : activeProject?.linkedGeometrySourceLabel || 'Goobta Mashruuca';
+    handleInsertElement(
+      createMetadataElement({
+        pageId: resolvedPageId,
+        existingElements: doc.elements,
+        metaKind: kind,
+        defaultText: defText,
+      })
+    );
+  };
+
+  const insertImage = (srcDataUrl: string, alt: string, isLogo?: boolean) =>
+    handleInsertElement(
+      createImageElement({
+        pageId: resolvedPageId,
+        existingElements: doc.elements,
+        srcDataUrl,
+        alt,
+        isLogo,
+      })
+    );
+
+  const dimsMm = getPageDimensionsMm(doc.pageConfig);
 
   return (
     <div className="relative flex flex-col w-full h-[calc(100dvh-3.5rem-4rem)] lg:h-[calc(100dvh-3.5rem)] bg-[#060d18] overflow-hidden select-none">
-      {/* Top Status Strip inside Print Layout Canvas */}
-      <div className="h-10 px-3 bg-[#0a1220] border-b border-[#223250] flex items-center justify-between gap-2 shrink-0 z-20">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-extrabold text-[#e8eef7] truncate max-w-[140px] sm:max-w-[240px]">
+      {/* Top Status & Page Navigation Strip */}
+      <div className="h-10 px-2.5 bg-[#0a1220] border-b border-[#223250] flex items-center justify-between gap-2 shrink-0 z-20">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-xs font-extrabold text-[#e8eef7] truncate max-w-[120px] sm:max-w-[220px]">
             {doc.name}
           </span>
-          <span className="px-1.5 py-0.5 rounded bg-[#111b2e] border border-[#223250] text-[10px] font-mono-numbers text-[#a9b8d0] shrink-0">
-            {doc.pageConfig.sizePreset} {doc.pageConfig.orientation === 'portrait' ? 'P' : 'L'} ·{' '}
-            {Math.round(dimsMm.widthMm)}×{Math.round(dimsMm.heightMm)}mm
-          </span>
+          <button
+            type="button"
+            data-testid="print-page-setup-badge"
+            onClick={() => {
+              setMoreModalTab('page');
+              setIsMoreModalOpen(true);
+            }}
+            title="Dejinta Bogga (Page Setup)"
+            className="px-2 py-0.5 rounded-lg bg-[#111b2e] hover:bg-[#162238] border border-[#223250] hover:border-[#22c55e]/60 text-[10px] font-mono-numbers text-[#a9b8d0] flex items-center gap-1 shrink-0 cursor-pointer"
+          >
+            <Settings2 className="w-3 h-3 text-[#22c55e]" />
+            <span>
+              {doc.pageConfig.sizePreset} {doc.pageConfig.orientation === 'portrait' ? 'P' : 'L'} ·{' '}
+              {Math.round(dimsMm.widthMm)}×{Math.round(dimsMm.heightMm)}mm
+            </span>
+          </button>
         </div>
 
-        {/* Multi-page switcher & Automatic Generator Map button */}
+        {/* Multi-page switcher (+ Bog) & Automatic Generator Map button */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
           <button
             type="button"
@@ -484,27 +596,38 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
             <Wand2 className="w-3.5 h-3.5 stroke-[2.3]" />
             <span>Automatic Generator Map</span>
           </button>
-          {doc.pages.map((pg, idx) => (
+          <div className="flex items-center gap-1 shrink-0">
+            {doc.pages.map((pg, idx) => (
+              <button
+                key={pg.id}
+                type="button"
+                onClick={() => {
+                  setActivePageId(pg.id);
+                  setSelectedElementId(null);
+                }}
+                className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap cursor-pointer ${
+                  pg.id === resolvedPageId
+                    ? 'bg-[#22c55e]/20 text-[#22c55e] border border-[#22c55e]/50'
+                    : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
+                }`}
+              >
+                Bog {idx + 1}
+              </button>
+            ))}
             <button
-              key={pg.id}
               type="button"
-              onClick={() => {
-                setActivePageId(pg.id);
-                setSelectedElementId(null);
-              }}
-              className={`px-2 py-0.5 rounded-lg text-[10px] font-extrabold whitespace-nowrap cursor-pointer ${
-                pg.id === resolvedPageId
-                  ? 'bg-[#22c55e]/20 text-[#22c55e] border border-[#22c55e]/50'
-                  : 'bg-[#111b2e] text-[#a9b8d0] hover:text-white'
-              }`}
+              onClick={handleAddPage}
+              title="Ku dar Bog Cusub"
+              className="px-2 py-0.5 rounded-lg bg-[#111b2e] border border-[#223250] hover:border-[#22c55e] text-[10px] font-extrabold text-[#22c55e] flex items-center gap-0.5 whitespace-nowrap cursor-pointer"
             >
-              Bog {idx + 1}
+              <FilePlus className="w-3 h-3" />
+              <span>+ Bog</span>
             </button>
-          ))}
+          </div>
         </div>
       </div>
 
-      {/* Interactive Workspace Area (Canvas + Left/Right Floating Rails + Slide-Out Panels) */}
+      {/* Interactive Workspace Area (Canvas + Compact Left/Right Floating Rails + Slide-Out Panels) */}
       <div className="relative flex-1 min-h-0 flex items-stretch overflow-hidden">
         {/* Scrollable / Pan-friendly Page Canvas */}
         <div
@@ -566,32 +689,117 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
           </div>
         </div>
 
-        {/* Floating LEFT Icon Rail */}
-        <div className="absolute left-1.5 top-2 z-30 flex flex-col gap-1 bg-[#0a1220]/92 backdrop-blur-md border border-[#223250] rounded-2xl p-1 shadow-xl">
-          {LEFT_RAIL_BUTTONS.map((btn) => {
-            const Icon = btn.icon;
-            const active = openLeftTab === btn.id;
-            return (
-              <button
-                key={btn.id}
-                type="button"
-                title={btn.label}
-                aria-label={btn.label}
-                onClick={() => toggleLeftPanel(btn.id)}
-                className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#22c55e] text-[#060d18]'
-                    : 'text-[#cbd5e1] hover:bg-[#162238] hover:text-[#22c55e]'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-              </button>
-            );
-          })}
-        </div>
+        {/* Contextual Selection Quick-Action Bar (visible only when an element is selected) */}
+        {selectedElement && !openLeftTab && !openRightTab && (
+          <div
+            data-testid="print-selection-action-bar"
+            className="absolute top-2 left-1/2 -translate-x-1/2 z-30 max-w-[calc(100%-7.5rem)] overflow-x-auto no-scrollbar flex items-center gap-1 px-2 py-1 rounded-2xl bg-[#0a1220]/95 backdrop-blur-md border border-[#223250] shadow-2xl"
+          >
+            <span className="px-2 text-[11px] font-extrabold text-[#22c55e] truncate max-w-[110px]">
+              {selectedElement.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => toggleRightPanel('properties')}
+              title="Sifooyinka (Properties)"
+              className="px-2 py-1 rounded-xl bg-[#111b2e] hover:bg-[#162238] text-[10px] font-bold text-[#e8eef7] flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3 h-3 text-[#22c55e]" />
+              <span className="hidden sm:inline">Sifooyin</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDuplicateElement(selectedElement.id)}
+              title="Nuqul ka samee (Duplicate)"
+              className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleReorderZIndex(selectedElement.id, 'front')}
+              title="Hore u soo qaad (Bring to Front)"
+              className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleReorderZIndex(selectedElement.id, 'back')}
+              title="Gadaal u celi (Send to Back)"
+              className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                handleUpdateElement(selectedElement.id, (cur) => ({
+                  ...cur,
+                  locked: !cur.locked,
+                }))
+              }
+              title={selectedElement.locked ? 'Fur (Unlock)' : 'Quful (Lock)'}
+              className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+            >
+              {selectedElement.locked ? (
+                <Lock className="w-3.5 h-3.5 text-amber-400" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {selectedElement.type === 'map' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleZoomMapExtent(selectedElement.id, 1.25)}
+                  title="Zoom In Map"
+                  className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleZoomMapExtent(selectedElement.id, 0.8)}
+                  title="Zoom Out Map"
+                  className="p-1.5 rounded-xl hover:bg-[#162238] text-[#e8eef7] shrink-0 cursor-pointer"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleResetMapExtent(selectedElement.id)}
+                  title="Buuxso Xuduudka (Fit)"
+                  className="p-1.5 rounded-xl hover:bg-[#162238] text-[#22c55e] shrink-0 cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleLeftPanel('map_studio')}
+                  title="Lakabyada, Sumadaha & Clip"
+                  className="p-1.5 rounded-xl hover:bg-[#162238] text-[#22c55e] shrink-0 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => handleDeleteSelected(selectedElement.id)}
+              title="Ka tirtir (Delete)"
+              className="p-1.5 rounded-xl hover:bg-rose-500/20 text-rose-400 shrink-0 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
-        {/* Floating RIGHT Icon Rail */}
-        <div className="absolute right-1.5 top-2 z-30 flex flex-col gap-1 bg-[#0a1220]/92 backdrop-blur-md border border-[#223250] rounded-2xl p-1 shadow-xl">
+        {/* Compact Floating LEFT Tool Rail (Canvas Navigation & Map Studio) */}
+        <div
+          data-testid="print-left-rail"
+          className="absolute left-1.5 top-2 z-30 flex flex-col gap-1 bg-[#0a1220]/92 backdrop-blur-md border border-[#223250] rounded-2xl p-1 shadow-xl"
+        >
           <button
             type="button"
             title="Dooro / Dhaqaaji (Select)"
@@ -642,44 +850,56 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
 
           <button
             type="button"
-            title="Qoraal (Text)"
-            aria-label="Text"
-            onClick={() => toggleRightPanel('text')}
+            data-testid="print-map-studio-btn"
+            title="Dejinta Khariidadda (Lakabyada, Sumadaha & Clip)"
+            aria-label="Dejinta Khariidadda"
+            onClick={() => toggleLeftPanel('map_studio')}
             className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-              openRightTab === 'text'
+              openLeftTab === 'map_studio' ||
+              openLeftTab === 'layers' ||
+              openLeftTab === 'labels' ||
+              openLeftTab === 'clipping'
                 ? 'bg-[#22c55e] text-[#060d18]'
-                : 'text-[#cbd5e1] hover:bg-[#162238]'
+                : 'text-[#cbd5e1] hover:bg-[#162238] hover:text-[#22c55e]'
             }`}
           >
-            <Type className="w-4 h-4" />
+            <Layers className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Compact Floating RIGHT Rail (Insert Elements, Properties Inspector, Delete) */}
+        <div
+          data-testid="print-right-rail"
+          className="absolute right-1.5 top-2 z-30 flex flex-col gap-1 bg-[#0a1220]/92 backdrop-blur-md border border-[#223250] rounded-2xl p-1 shadow-xl"
+        >
+          <button
+            type="button"
+            data-testid="print-insert-elements-btn"
+            title="Ku dar Shay (Legend, Waqooyi, Miisaan, Qoraal, Qaab, Jadwal, Sawir)"
+            aria-label="Ku dar Shay"
+            onClick={() => toggleRightPanel('insert')}
+            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+              openRightTab === 'insert'
+                ? 'bg-[#22c55e] text-[#060d18]'
+                : 'text-[#22c55e] hover:bg-[#162238]'
+            }`}
+          >
+            <Plus className="w-4 h-4 stroke-[2.5]" />
           </button>
 
           <button
             type="button"
-            title="Qaab (Shape)"
-            aria-label="Shape"
-            onClick={() => toggleRightPanel('shape')}
+            data-testid="print-properties-btn"
+            title="Sifooyinka & Shayada Bogga (Inspector)"
+            aria-label="Properties"
+            onClick={() => toggleRightPanel('properties')}
             className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-              openRightTab === 'shape'
+              openRightTab === 'properties'
                 ? 'bg-[#22c55e] text-[#060d18]'
                 : 'text-[#cbd5e1] hover:bg-[#162238]'
             }`}
           >
-            <Shapes className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            title="Jadwal (Table)"
-            aria-label="Table"
-            onClick={() => toggleRightPanel('table')}
-            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-              openRightTab === 'table'
-                ? 'bg-[#22c55e] text-[#060d18]'
-                : 'text-[#cbd5e1] hover:bg-[#162238]'
-            }`}
-          >
-            <TableIcon className="w-4 h-4" />
+            <SlidersHorizontal className="w-4 h-4" />
           </button>
 
           <button
@@ -696,25 +916,11 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
           >
             <Trash2 className="w-4 h-4" />
           </button>
-
-          <button
-            type="button"
-            title="Sifooyinka (Properties)"
-            aria-label="Properties"
-            onClick={() => toggleRightPanel('properties')}
-            className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
-              openRightTab === 'properties'
-                ? 'bg-[#22c55e] text-[#060d18]'
-                : 'text-[#cbd5e1] hover:bg-[#162238]'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
         </div>
 
         {/* Left Slide-Out Panel (Single active panel rule) */}
         {openLeftTab && (
-          <aside className="absolute left-14 top-2 bottom-2 w-[265px] max-w-[calc(100vw-4.5rem)] z-40 rounded-2xl bg-[#0a1220]/96 backdrop-blur-md border border-[#223250] shadow-2xl overflow-hidden">
+          <aside className="absolute left-14 top-2 bottom-2 w-[275px] max-w-[calc(100vw-4.5rem)] z-40 rounded-2xl bg-[#0a1220]/96 backdrop-blur-md border border-[#223250] shadow-2xl overflow-hidden">
             <PrintLayoutLeftDrawerContent
               tab={openLeftTab}
               doc={doc}
@@ -725,73 +931,12 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
               onClose={() => setOpenLeftTab(null)}
               onSelectElement={(id) => setSelectedElementId(id)}
               onUpdateElement={handleUpdateElement}
-              onInsertLegend={() =>
-                handleInsertElement(
-                  createLegendElement({
-                    pageId: resolvedPageId,
-                    linkedMapFrame: activeMapFrame,
-                    existingElements: doc.elements,
-                  })
-                )
-              }
-              onInsertNorthArrow={() =>
-                handleInsertElement(
-                  createNorthArrowElement({
-                    pageId: resolvedPageId,
-                    linkedMapFrame: activeMapFrame,
-                    existingElements: doc.elements,
-                  })
-                )
-              }
-              onInsertScaleBar={() =>
-                handleInsertElement(
-                  createScaleBarElement({
-                    pageId: resolvedPageId,
-                    linkedMapFrame: activeMapFrame,
-                    existingElements: doc.elements,
-                  })
-                )
-              }
-              onInsertStats={(keys) =>
-                handleInsertElement(
-                  createStatsElement({
-                    pageId: resolvedPageId,
-                    linkedMapFrame: activeMapFrame,
-                    existingElements: doc.elements,
-                    selectedStatKeys: keys,
-                  })
-                )
-              }
-              onInsertMetadata={(kind) => {
-                const activeProject = savedCases.find((c) => c.id === activeCaseId);
-                const defText =
-                  kind === 'page_title'
-                    ? activeProject?.caseName || 'Khariidadda Beerta'
-                    : kind === 'footer'
-                    ? `Tixraac: ${activeProject?.referenceNumber || 'GIS-01'}`
-                    : kind === 'date'
-                    ? new Date().toISOString().slice(0, 10)
-                    : activeProject?.linkedGeometrySourceLabel || 'Goobta Mashruuca';
-                handleInsertElement(
-                  createMetadataElement({
-                    pageId: resolvedPageId,
-                    existingElements: doc.elements,
-                    metaKind: kind,
-                    defaultText: defText,
-                  })
-                );
-              }}
-              onInsertImage={(srcDataUrl, alt, isLogo) =>
-                handleInsertElement(
-                  createImageElement({
-                    pageId: resolvedPageId,
-                    existingElements: doc.elements,
-                    srcDataUrl,
-                    alt,
-                    isLogo,
-                  })
-                )
-              }
+              onInsertLegend={insertLegend}
+              onInsertNorthArrow={insertNorthArrow}
+              onInsertScaleBar={insertScaleBar}
+              onInsertStats={insertStats}
+              onInsertMetadata={insertMetadata}
+              onInsertImage={insertImage}
               onZoomMapExtent={handleZoomMapExtent}
               onResetMapExtent={handleResetMapExtent}
               onStartAddMapTool={() => setActiveTool('add_map')}
@@ -801,18 +946,34 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
 
         {/* Right Slide-Out Panel (Single active panel rule) */}
         {openRightTab && (
-          <aside className="absolute right-14 top-2 bottom-2 w-[265px] max-w-[calc(100vw-4.5rem)] z-40 rounded-2xl bg-[#0a1220]/96 backdrop-blur-md border border-[#223250] shadow-2xl overflow-hidden">
+          <aside className="absolute right-14 top-2 bottom-2 w-[275px] max-w-[calc(100vw-4.5rem)] z-40 rounded-2xl bg-[#0a1220]/96 backdrop-blur-md border border-[#223250] shadow-2xl overflow-hidden">
             <PrintLayoutRightDrawerContent
               tab={openRightTab}
               doc={doc}
               activePageId={resolvedPageId}
               selectedElement={selectedElement}
+              activeMapFrame={activeMapFrame}
               onClose={() => setOpenRightTab(null)}
               onSelectElement={(id) => setSelectedElementId(id)}
               onUpdateElement={handleUpdateElement}
               onDeleteElement={(id) => handleDeleteSelected(id)}
+              onDuplicateElement={handleDuplicateElement}
+              onOpenMapStudio={(sub) => {
+                setOpenRightTab(null);
+                setOpenLeftTab(sub || 'map_studio');
+              }}
+              onZoomMapExtent={handleZoomMapExtent}
+              onResetMapExtent={handleResetMapExtent}
+              onInsertLegend={insertLegend}
+              onInsertNorthArrow={insertNorthArrow}
+              onInsertScaleBar={insertScaleBar}
+              onInsertStats={insertStats}
+              onInsertMetadata={insertMetadata}
+              onInsertImage={insertImage}
               onInsertText={() =>
-                handleInsertElement(createTextElement({ pageId: resolvedPageId, existingElements: doc.elements }))
+                handleInsertElement(
+                  createTextElement({ pageId: resolvedPageId, existingElements: doc.elements })
+                )
               }
               onInsertShape={(kind: ShapeKind) =>
                 handleInsertElement(
@@ -872,7 +1033,7 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
         )}
       </div>
 
-      {/* Bottom Action Bar (Undo, Redo, Zoom, Add Page, More, Save, Export PDF) */}
+      {/* Bottom Action Bar (Undo, Redo, Zoom, Layouts, Save, Export) */}
       <div className="h-14 px-2 bg-[#0a1220] border-t border-[#223250] flex items-center justify-between gap-1 shrink-0 z-30">
         <button
           type="button"
@@ -923,20 +1084,15 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
 
         <button
           type="button"
-          onClick={handleAddPage}
+          data-testid="print-layouts-manager-btn"
+          onClick={() => {
+            setMoreModalTab('layouts');
+            setIsMoreModalOpen(true);
+          }}
           className="min-h-[44px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-[#e8eef7] hover:bg-[#111b2e] cursor-pointer"
         >
-          <FilePlus className="w-4 h-4" />
-          <span>Bog +</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setIsMoreModalOpen(true)}
-          className="min-h-[44px] flex-1 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-[#e8eef7] hover:bg-[#111b2e] cursor-pointer"
-        >
-          <MoreHorizontal className="w-4 h-4" />
-          <span>Dheeraad</span>
+          <FolderOpen className="w-4 h-4" />
+          <span>Layouts</span>
         </button>
 
         <button
@@ -961,10 +1117,14 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
       {/* Page Setup + Saved Layouts Modal */}
       <PrintLayoutMoreModal
         isOpen={isMoreModalOpen}
+        initialTab={moreModalTab}
         doc={doc}
+        activePageId={resolvedPageId}
         projectLayouts={projectLayouts}
         onClose={() => setIsMoreModalOpen(false)}
         onUpdatePageConfig={(cfg: PrintPageConfig) => commitDoc({ ...doc, pageConfig: cfg })}
+        onRenamePage={handleRenamePage}
+        onDeletePage={handleDeletePage}
         onRenameCurrentLayout={(newName) => {
           const clean = newName.trim();
           if (!clean) return;

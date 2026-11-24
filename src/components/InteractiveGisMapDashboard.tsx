@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import {
-  ArrowLeftRight,
+  ArrowDown,
+  ArrowUp,
   Check,
   CircleDot,
-  Compass,
   Crosshair,
   FileText,
+  FolderOpen,
   Globe,
-  Grid,
   Layers,
   Lasso,
   Loader2,
@@ -18,17 +18,15 @@ import {
   Minus,
   Mountain,
   MousePointerClick,
+  Palette,
   Pentagon,
   Plus,
   Printer,
   RotateCcw,
   Route,
   Satellite,
-  Search,
   Trash2,
-  Users,
   WifiOff,
-  Wrench,
   X,
 } from 'lucide-react';
 import { AssetQualityTier, SavedInheritanceCase } from '../types/inheritance';
@@ -81,7 +79,7 @@ import {
   SavedMeasurement,
 } from './MapMeasurementManager';
 import { SpecialRoadsManagerModal } from './SpecialRoadsManagerModal';
-import { SahankaAiModal } from './SahankaAiModal';
+import { ProjectManagementModal } from './ProjectManagementModal';
 import {
   SampleBlockAxisAlignOptions,
   alignAllBlocksToSampleBlock,
@@ -132,6 +130,23 @@ export type MapQuickPlotFilter =
   | 'assigned';
 
 type RightRailPanelId = 'selection' | 'layers' | 'tiers' | 'legends' | null;
+type MapVectorLayerKey =
+  | 'plots'
+  | 'blocks'
+  | 'roads'
+  | 'cityRoad'
+  | 'specialAreas'
+  | 'extraLayers'
+  | 'boundary';
+const DEFAULT_MAP_LAYER_ORDER: MapVectorLayerKey[] = [
+  'plots',
+  'blocks',
+  'roads',
+  'cityRoad',
+  'specialAreas',
+  'extraLayers',
+  'boundary',
+];
 type TierDeterminationMode = 'automatic' | 'manual';
 type ActiveMapPointerTool =
   | 'inspect'
@@ -144,6 +159,7 @@ type ActiveMapPointerTool =
 
 interface InteractiveGisMapDashboardProps {
   activeCaseId?: string;
+  activeCase?: SavedInheritanceCase | null;
   currentHasMap: boolean;
   subdivisionState: LandSubdivisionState;
   subdivisionResult: SubdivisionComputationResult | null;
@@ -152,6 +168,10 @@ interface InteractiveGisMapDashboardProps {
   selectedTargetScope: string;
   onSelectTargetScope: (scope: string) => void;
   onSelectSavedCase: (sc: SavedInheritanceCase) => void;
+  onCreateProject?: (params: {
+    caseName: string;
+    description?: string;
+  }) => { ok: true; caseRecord: SavedInheritanceCase } | { ok: false; errorSomali: string };
   onLoadSampleFarmForActiveCase?: () => void;
   onUploadGeoJsonFile?: (file: File) => void;
   onUploadGeoJsonFiles?: (files: File[]) => void;
@@ -354,6 +374,7 @@ function makeSafePlotBadgeEl(text: string, isPaper: boolean, ownerShort?: string
 
 export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProps> = ({
   activeCaseId,
+  activeCase = null,
   currentHasMap,
   subdivisionState,
   subdivisionResult,
@@ -361,6 +382,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   savedCases,
   onSelectTargetScope,
   onSelectSavedCase,
+  onCreateProject,
   onUpdateSubdivisionState,
   onOpenCartographicPdfModal,
   onOpenPrintLayout,
@@ -473,7 +495,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [officialCreateRequest, setOfficialCreateRequest] =
     useState<OfficialCreateRequest | null>(null);
   const [isSpecialRoadsOpen, setIsSpecialRoadsOpen] = useState<boolean>(false);
-  const [isSahankaAiOpen, setIsSahankaAiOpen] = useState<boolean>(false);
+  const [isProjectManagementOpen, setIsProjectManagementOpen] = useState<boolean>(false);
 
   // Land Quality Tier Determination state: 1. Automatic Generator vs 2. Manual
   const [tierMode, setTierMode] = useState<TierDeterminationMode>('automatic');
@@ -522,6 +544,22 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   });
   const [hiddenExtraLayerIds, setHiddenExtraLayerIds] = useState<Record<string, boolean>>({});
   const [activeZoomLayer, setActiveZoomLayer] = useState<string>('all_visible');
+  const [showBlockLabels, setShowBlockLabels] = useState<boolean>(true);
+  const [showPlotLabels, setShowPlotLabels] = useState<boolean>(true);
+  const [plotOpacityScale, setPlotOpacityScale] = useState<number>(1);
+  const [layerOrder, setLayerOrder] = useState<MapVectorLayerKey[]>(DEFAULT_MAP_LAYER_ORDER);
+  const moveLayerInOrder = useCallback((key: MapVectorLayerKey, delta: -1 | 1) => {
+    setLayerOrder((prev) => {
+      const idx = prev.indexOf(key);
+      if (idx < 0) return prev;
+      const nextIdx = idx + delta;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  }, []);
 
   // Real-time High-Accuracy GNSS Fusion state & watch refs
   const [isLocatingGps, setIsLocatingGps] = useState<boolean>(false);
@@ -1479,6 +1517,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     previousCaseIdRef.current = activeCaseId;
     if (!oldCase) return;
 
+    setSelectedPlotId(null);
+    setIsPlotSheetOpen(false);
+    setSelectedPlotIds(new Set());
+    setSelectedBlockIds(new Set());
+    setSelectedFeaturesAreaSqM(0);
+    setHiddenExtraLayerIds({});
+    setHiddenHeirKeys({});
+    setHiddenPdfLegendKeys({});
+    setHiddenTierLegendKeys({});
+    setHiddenNashqadLegendKeys({});
+    setActiveZoomLayer('all_visible');
+    hasRestoredSavedCameraRef.current = false;
+    lastFittedSignatureRef.current = '';
+
     const map = leafletMapRef.current;
     if (!map) return;
 
@@ -1492,6 +1544,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             Number.isFinite(parsed.lng) &&
             Number.isFinite(parsed.zoom)
           ) {
+            hasRestoredSavedCameraRef.current = true;
             map.setView([parsed.lat, parsed.lng], parsed.zoom, { animate: true });
             return;
           }
@@ -1500,8 +1553,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     } catch {
       // ignore
     }
-    // If no saved camera for this case, reset fit signature so its geometry fits
-    lastFittedSignatureRef.current = '';
   }, [activeCaseId]);
 
   // Initialize Leaflet Map Instance once
@@ -1713,7 +1764,154 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
     overlayGroup.clearLayers();
 
-    if (!currentHasMap || !subdivisionResult) return;
+    if (!currentHasMap || !subdivisionResult) {
+      // Render standalone partial layers (extra overlays, wadis, roads, special areas, sample blocks) when no boundary subdivision exists yet
+      const partialBounds: [number, number][] = [];
+      const toValidLatLngs = (coords: Point2D[]): [number, number][] =>
+        coords
+          .filter(
+            ([lon, lat]) =>
+              Number.isFinite(lat) &&
+              Number.isFinite(lon) &&
+              Math.abs(lat) <= 90 &&
+              Math.abs(lon) <= 180
+          )
+          .map(([lon, lat]) => [lat, lon]);
+
+      if (layersVisible.blocks && subdivisionState.sampleCandidates.length > 0) {
+        subdivisionState.sampleCandidates.forEach((sc) => {
+          const ll = toValidLatLngs(sc.ring);
+          if (ll.length >= 3) {
+            ll.forEach((p) => partialBounds.push(p));
+            L.polygon(ll, {
+              color: '#D97706',
+              weight: 2.2,
+              dashArray: '6 4',
+              fillColor: '#D97706',
+              fillOpacity: 0.14,
+            })
+              .bindTooltip(makeSafeTooltipEl(sc.label), { className: 'gis-plot-tooltip' })
+              .addTo(overlayGroup);
+          }
+        });
+      }
+
+      if (layersVisible.roads && (subdivisionState.wadiItems?.length || 0) > 0) {
+        (subdivisionState.wadiItems || []).forEach((wi) => {
+          const ll = toValidLatLngs(wi.coords);
+          if (ll.length >= 2) {
+            ll.forEach((p) => partialBounds.push(p));
+            if (wi.type === 'Polygon' && ll.length >= 3) {
+              L.polygon(ll, {
+                color: '#3CE7F7',
+                weight: 2.2,
+                fillColor: '#3CE7F7',
+                fillOpacity: 0.2,
+              })
+                .bindTooltip(makeSafeTooltipEl(wi.name), { className: 'gis-plot-tooltip' })
+                .addTo(overlayGroup);
+            } else {
+              L.polyline(ll, { color: '#3CE7F7', weight: 2.6 })
+                .bindTooltip(makeSafeTooltipEl(wi.name), { className: 'gis-plot-tooltip' })
+                .addTo(overlayGroup);
+            }
+          }
+        });
+      }
+
+      if (layersVisible.cityRoad && (subdivisionState.roadItems?.length || 0) > 0) {
+        (subdivisionState.roadItems || []).forEach((ri) => {
+          const ll = toValidLatLngs(ri.coords);
+          if (ll.length >= 2) {
+            ll.forEach((p) => partialBounds.push(p));
+            L.polyline(ll, { color: '#F59E0B', weight: 3.2 })
+              .bindTooltip(makeSafeTooltipEl(ri.name), { className: 'gis-plot-tooltip' })
+              .addTo(overlayGroup);
+          }
+        });
+      }
+
+      if (layersVisible.specialAreas && (subdivisionState.specialAreaItems?.length || 0) > 0) {
+        (subdivisionState.specialAreaItems || []).forEach((sa) => {
+          const ll = toValidLatLngs(sa.coords);
+          if (ll.length >= 3) {
+            ll.forEach((p) => partialBounds.push(p));
+            L.polygon(ll, {
+              color: '#7C3AED',
+              weight: 2.2,
+              fillColor: '#7C3AED',
+              fillOpacity: 0.16,
+            })
+              .bindTooltip(makeSafeTooltipEl(sa.name), { className: 'gis-plot-tooltip' })
+              .addTo(overlayGroup);
+          }
+        });
+      }
+
+      if (layersVisible.extraLayers && (subdivisionState.extraOverlayLayers?.length || 0) > 0) {
+        (subdivisionState.extraOverlayLayers || []).forEach((exLayer) => {
+          if (hiddenExtraLayerIds[exLayer.id]) return;
+          exLayer.polygonsLonLat.forEach((polyItem) => {
+            const ll = toValidLatLngs(polyItem.ring);
+            if (ll.length >= 3) {
+              ll.forEach((p) => partialBounds.push(p));
+              L.polygon(ll, {
+                color: exLayer.colorHex,
+                weight: 2,
+                fillColor: exLayer.colorHex,
+                fillOpacity: 0.18,
+              })
+                .bindTooltip(makeSafeTooltipEl(polyItem.label || exLayer.name), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            }
+          });
+          exLayer.linesLonLat.forEach((lineItem) => {
+            const ll = toValidLatLngs(lineItem.coords);
+            if (ll.length >= 2) {
+              ll.forEach((p) => partialBounds.push(p));
+              L.polyline(ll, { color: exLayer.colorHex, weight: 2.6 })
+                .bindTooltip(makeSafeTooltipEl(lineItem.label || exLayer.name), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            }
+          });
+          exLayer.pointsLonLat.forEach((ptItem) => {
+            const [lon, lat] = ptItem.coord;
+            if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+              partialBounds.push([lat, lon]);
+              L.circleMarker([lat, lon], {
+                radius: 5.5,
+                color: '#FFFFFF',
+                weight: 1.8,
+                fillColor: exLayer.colorHex,
+                fillOpacity: 0.95,
+              })
+                .bindTooltip(makeSafeTooltipEl(ptItem.label || exLayer.name), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            }
+          });
+        });
+      }
+
+      const partialSig = `partial::${activeCaseIdRef.current || ''}::${subdivisionState.sampleCandidates.length}::${subdivisionState.wadiItems?.length || 0}::${subdivisionState.roadItems?.length || 0}::${subdivisionState.specialAreaItems?.length || 0}::${subdivisionState.extraOverlayLayers?.length || 0}`;
+      if (partialBounds.length >= 1 && lastFittedSignatureRef.current !== partialSig) {
+        lastFittedSignatureRef.current = partialSig;
+        if (partialBounds.length === 1) {
+          map.flyTo(partialBounds[0], 17, { duration: 0.4 });
+        } else {
+          const b = L.latLngBounds(partialBounds);
+          if (b.isValid()) {
+            map.fitBounds(b, { padding: [36, 36], maxZoom: 18 });
+          }
+        }
+      }
+      return;
+    }
 
     const allBoundsLatLngs: [number, number][] = [];
     const isPaper = basemapMode === 'paper_pdf';
@@ -1852,8 +2050,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       });
     }
 
-    // 1. PLOTS LAYER
-    if (layersVisible.plots) {
+    // 1–7. Render Active Project GIS Layers according to user-controlled `layerOrder`
+    const renderPlotsLayer = () => {
+      if (!layersVisible.plots) return;
       visiblePlots.forEach((item) => {
         const { clippedUtm, clippedLatLngs } = clipUtmPolyToRings(item.plot.rect);
         if (clippedLatLngs.length === 0) return;
@@ -1930,7 +2129,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           weight: strokeWeight,
           opacity: 1,
           fillColor,
-          fillOpacity,
+          fillOpacity: Math.max(0.08, Math.min(1, fillOpacity * plotOpacityScale)),
         });
 
         poly.bindTooltip(
@@ -1983,7 +2182,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
         // E5: Zoom Level-of-Detail — show Plot ID inside boundary only
         const minLabelZoom = cartoStyle === 'inheritance' ? 16.8 : 17.5;
-        if (currentZoom >= minLabelZoom) {
+        if (showPlotLabels && currentZoom >= minLabelZoom) {
           const labelUtm = boundaryClipCtx
             ? findSafeClippedLabelPointUtm(
                 clippedUtm,
@@ -2109,13 +2308,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           hPoly.addTo(overlayGroup);
         });
       }
-    }
+      ensureLeafletHatchPattern(map);
+    };
 
     // 2. BLOCKS LAYER (also always render selected blocks with gold highlight)
-    if (
-      layersVisible.blocks &&
-      (cartoStyle !== 'layout11' || !layersVisible.plots || selectedBlockIds.size > 0)
-    ) {
+    const renderBlocksLayer = () => {
+      if (
+        !layersVisible.blocks ||
+        (cartoStyle === 'layout11' && layersVisible.plots && selectedBlockIds.size === 0)
+      ) {
+        return;
+      }
       const validHalvesByBlk = new Map<string, number>();
       (subdivisionResult.htmlHalvesCounted || []).forEach((hp) => {
         if (hp.block) {
@@ -2204,7 +2407,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         bPoly.addTo(overlayGroup);
 
         // E5: Zoom Level-of-Detail + Collision Avoidance for Block Badges strictly inside boundary
-        if (currentZoom >= 15) {
+        if (showBlockLabels && currentZoom >= 15) {
           const labelUtm = boundaryClipCtx
             ? findSafeClippedLabelPointUtm(clippedUtm, b.centerUtm, boundaryClipCtx)
             : b.centerUtm;
@@ -2270,10 +2473,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           ).addTo(overlayGroup);
         }
       }
-    }
+    };
 
     // 3. DOOXYADA & INTERNAL SUBDIVISION ROADS LAYER (Real GIS Road Polygons + Custom Special Roads)
-    if (layersVisible.roads) {
+    const renderRoadsLayer = () => {
+      if (!layersVisible.roads) return;
       if (subdivisionResult.roads && subdivisionResult.roads.length > 0) {
         subdivisionResult.roads.forEach((rd) => {
           if (!rd.ringUtm || rd.ringUtm.length < 3) return;
@@ -2378,10 +2582,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           });
         });
       }
-    }
+    };
 
     // 3B. CITY-CONNECTING ROAD & NEAREST LINK OVERLAY (`Waddada Magaalada`) — clipped strictly to Farm Boundary
-    if (layersVisible.cityRoad) {
+    const renderCityRoadLayer = () => {
+      if (!layersVisible.cityRoad) return;
       // Uploaded custom road GeoJSON
       if (subdivisionState.roadItems && subdivisionState.roadItems.length > 0) {
         subdivisionState.roadItems.forEach((ri) => {
@@ -2462,14 +2667,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             .addTo(overlayGroup);
         }
       }
-    }
+    };
 
     // 3C. SPECIAL AREAS LAYER (`Aag gaar ah`)
-    if (
-      layersVisible.specialAreas &&
-      subdivisionResult.specialAreas &&
-      subdivisionResult.specialAreas.length > 0
-    ) {
+    const renderSpecialAreasLayer = () => {
+      if (
+        !layersVisible.specialAreas ||
+        !subdivisionResult.specialAreas ||
+        subdivisionResult.specialAreas.length === 0
+      ) {
+        return;
+      }
       subdivisionResult.specialAreas.forEach((sa) => {
         const { clippedUtm, clippedLatLngs } = clipUtmPolyToRings(sa.ringUtm);
         if (clippedLatLngs.length === 0) return;
@@ -2520,14 +2728,17 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           }
         }
       });
-    }
+    };
 
     // 3D. EXTRA IMPORTED GEOJSON OVERLAY LAYERS (clipped strictly to Farm Boundary)
-    if (
-      layersVisible.extraLayers &&
-      subdivisionState.extraOverlayLayers &&
-      subdivisionState.extraOverlayLayers.length > 0
-    ) {
+    const renderExtraLayersLayer = () => {
+      if (
+        !layersVisible.extraLayers ||
+        !subdivisionState.extraOverlayLayers ||
+        subdivisionState.extraOverlayLayers.length === 0
+      ) {
+        return;
+      }
       subdivisionState.extraOverlayLayers.forEach((exLayer) => {
         if (hiddenExtraLayerIds[exLayer.id]) return;
 
@@ -2604,10 +2815,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             .addTo(overlayGroup);
         });
       });
-    }
+    };
 
     // 4. FARM BOUNDARY LAYER (`01_xuduudka_beerta`) — renders Polygon & MultiPolygon boundaries cleanly
-    const hasExplicitBoundaryLayer =
+    const renderBoundaryLayer = () => {
+      const hasExplicitBoundaryLayer =
       !subdivisionState.prebuiltSubdivision ||
       Boolean(
         subdivisionState.prebuiltSubdivision.boundaryRingLonLat &&
@@ -2661,6 +2873,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         }).addTo(overlayGroup);
       }
     }
+    };
+
+    const layerRenderDispatch: Record<MapVectorLayerKey, () => void> = {
+      plots: renderPlotsLayer,
+      blocks: renderBlocksLayer,
+      roads: renderRoadsLayer,
+      cityRoad: renderCityRoadLayer,
+      specialAreas: renderSpecialAreasLayer,
+      extraLayers: renderExtraLayersLayer,
+      boundary: renderBoundaryLayer,
+    };
+    layerOrder.forEach((key) => {
+      layerRenderDispatch[key]?.();
+    });
 
     // Fit map bounds automatically when geometry source changes
     const fitSignature = `${activeCaseIdRef.current || ''}::${subdivisionState.boundaryFileName}::${
@@ -2695,6 +2921,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     subdivisionState.cityRoadAnchorLonLat,
     subdivisionState.autoTierSummary,
     subdivisionState.extraOverlayLayers,
+    subdivisionState.wadiItems,
+    subdivisionState.specialAreaItems,
+    subdivisionState.sampleCandidates,
     layersVisible,
     hiddenExtraLayerIds,
     visiblePlots,
@@ -2710,6 +2939,10 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     hiddenHeirKeys,
     currentZoom,
     activeSampleAlignment,
+    showBlockLabels,
+    showPlotLabels,
+    plotOpacityScale,
+    layerOrder,
   ]);
 
   const clearGpsWatchers = useCallback(() => {
@@ -2943,7 +3176,40 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       }
 
       if (!currentHasMap || !subdivisionResult) {
-        if (userGpsInfo) {
+        const standalonePts: [number, number][] = [];
+        const addLonLatPts = (coords: Point2D[]) => {
+          coords.forEach(([lon, lat]) => {
+            if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+              standalonePts.push([lat, lon]);
+            }
+          });
+        };
+        if (targetKey.startsWith('extra:')) {
+          const ex = (subdivisionState.extraOverlayLayers || []).find(
+            (l) => l.id === targetKey.slice(6)
+          );
+          if (ex) {
+            ex.polygonsLonLat.forEach((p) => addLonLatPts(p.ring));
+            ex.linesLonLat.forEach((l) => addLonLatPts(l.coords));
+            ex.pointsLonLat.forEach((pt) => addLonLatPts([pt.coord]));
+          }
+        } else if (targetKey === 'roads') {
+          (subdivisionState.wadiItems || []).forEach((w) => addLonLatPts(w.coords));
+        } else if (targetKey === 'cityRoad') {
+          (subdivisionState.roadItems || []).forEach((r) => addLonLatPts(r.coords));
+        } else if (targetKey === 'specialAreas') {
+          (subdivisionState.specialAreaItems || []).forEach((s) => addLonLatPts(s.coords));
+        } else if (targetKey === 'blocks') {
+          subdivisionState.sampleCandidates.forEach((s) => addLonLatPts(s.ring));
+        }
+        if (standalonePts.length === 1) {
+          map.flyTo(standalonePts[0], 18, { duration: 0.55 });
+        } else if (standalonePts.length >= 2) {
+          const b = L.latLngBounds(standalonePts);
+          if (b.isValid()) {
+            map.flyToBounds(b, { padding: [36, 36], maxZoom: 19, duration: 0.55 });
+          }
+        } else if (userGpsInfo) {
           map.flyTo([userGpsInfo.lat, userGpsInfo.lng], 18, { duration: 0.6 });
         }
         return;
@@ -3519,7 +3785,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       setIsPlotSheetOpen(false);
       setIsNashqadReportOpen(false);
       setIsSpecialRoadsOpen(false);
-      setIsSahankaAiOpen(false);
       setOfficialCreateRequest({
         target,
         mode,
@@ -4412,8 +4677,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             </div>
           )}
 
-        {/* RIGHT-SIDE FLOATING ICON-ONLY GIS TOOLS (+, −, Fit, GPS | Xulo, Lakabyo, Heerar, Furaha) */}
-        <div className="absolute right-2 top-2 z-30 flex max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] flex-col items-end gap-1 overflow-y-auto overflow-x-hidden overscroll-contain pr-0.5">
+        {/* RIGHT-SIDE FLOATING ICON-ONLY GIS TOOLBAR (+, −, Fit, GPS | Lakabyo, Muuqaalka & Sumadaha, Waddooyin Gaar ah) */}
+        <div
+          data-testid="right-vertical-toolbar"
+          className="absolute right-2 top-2 z-30 flex max-h-[calc(100%-1rem)] max-w-[calc(100%-1rem)] flex-col items-end gap-1 overflow-y-auto overflow-x-hidden overscroll-contain pr-0.5"
+        >
           {/* Zoom In (+) */}
           <button
             type="button"
@@ -4444,7 +4712,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             <Minus className="w-4 h-4" />
           </button>
 
-          {/* Zoom Active Layer */}
+          {/* Fit Map / Zoom Active Layer */}
           {(currentHasMap || userGpsInfo !== null) && (
             <button
               type="button"
@@ -4482,22 +4750,23 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             )}
           </button>
 
-          {/* Divider separating Zoom/Nav icons and GIS Tool icons */}
+          {/* Divider separating Zoom/Nav icons and Active Project GIS Tool icons */}
           <div
             className={`w-8 h-px my-0.5 ${
               isPaperMode ? 'bg-slate-300' : 'bg-[#223250]'
             }`}
           />
 
-          {/* 1. LAKABYO (Icon-Only Layers & Basemaps) */}
+          {/* 1. LAYERS MANAGER (Active Project Visibility, Order, Display & Labels) */}
           <button
             type="button"
+            data-testid="toolbar-layers-btn"
             onClick={() =>
               setOpenRightPanel((prev) => (prev === 'layers' ? null : 'layers'))
             }
             aria-expanded={openRightPanel === 'layers'}
-            aria-label="Lakabyada Khariidadda"
-            title="Lakabyada Khariidadda"
+            aria-label="Lakabyada Khariidadda (Layers Manager)"
+            title="Lakabyada Khariidadda (Layers Manager)"
             className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border shadow-md flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
               openRightPanel === 'layers'
                 ? 'bg-[#22c55e] border-[#22c55e] text-[#060d18]'
@@ -4509,15 +4778,16 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             <Layers className="w-4 h-4 shrink-0" />
           </button>
 
-          {/* 2. FURAHA (Icon-Only Legends) */}
+          {/* 2. GENERAL LEGEND & STYLES */}
           <button
             type="button"
+            data-testid="toolbar-legends-btn"
             onClick={() =>
               setOpenRightPanel((prev) => (prev === 'legends' ? null : 'legends'))
             }
             aria-expanded={openRightPanel === 'legends'}
-            aria-label="Furaha Sumadaha Khariidadda"
-            title="Furaha Sumadaha Khariidadda"
+            aria-label="Muuqaalka & Sumadaha Khariidadda (Legend & Styles)"
+            title="Muuqaalka & Sumadaha Khariidadda (Legend & Styles)"
             className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border shadow-md flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
               openRightPanel === 'legends'
                 ? 'bg-[#22c55e] border-[#22c55e] text-[#060d18]'
@@ -4526,13 +4796,14 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                 : 'bg-[#0a1220]/92 hover:bg-[#111b2e] border-[#223250] text-[#e8eef7] hover:border-[#22c55e]'
             }`}
           >
-            <Users className="w-4 h-4 shrink-0" />
+            <Palette className="w-4 h-4 shrink-0" />
           </button>
 
-          {/* 3. WADDOOYIN GAAR AH (Custom / Special Roads Designer) */}
+          {/* 3. SPECIAL ROADS MANAGER */}
           {currentHasMap && (
             <button
               type="button"
+              data-testid="toolbar-special-roads-btn"
               onClick={() => {
                 setOpenRightPanel(null);
                 setIsSpecialRoadsOpen(true);
@@ -4560,26 +4831,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             </button>
           )}
 
-          {/* 4. SAHANKA AI (Automated Survey Analysis) */}
-          <button
-            type="button"
-            onClick={() => {
-              setOpenRightPanel(null);
-              setIsSahankaAiOpen(true);
-            }}
-            aria-label="Sahanka AI (Automated Survey)"
-            title="Sahanka AI (Automated Survey)"
-            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border shadow-md flex items-center justify-center active:scale-95 transition-all cursor-pointer ${
-              isSahankaAiOpen
-                ? 'bg-[#22c55e] border-[#22c55e] text-[#060d18]'
-                : isPaperMode
-                ? 'bg-white/95 border-slate-300 text-emerald-700 hover:border-emerald-600'
-                : 'bg-[#0a1220]/92 hover:bg-[#111b2e] border-[#223250] text-[#38bdf8] hover:border-[#38bdf8]'
-            }`}
-          >
-            <Compass className="w-4 h-4 shrink-0" />
-          </button>
-
           {/* COMPACT VIEWPORT-SAFE FLOATING POPOVER WINDOW (Never clips or obscures map/app layout) */}
           {openRightPanel !== null && (
             <>
@@ -4606,8 +4857,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                     )}
                     {openRightPanel === 'legends' && (
                       <>
-                        <Users className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
-                        <span className="truncate">Furaha Sumadaha</span>
+                        <Palette className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+                        <span className="truncate">Muuqaalka &amp; Sumadaha</span>
                       </>
                     )}
                   </div>
@@ -4991,61 +5242,123 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                     </div>
                   )}
 
+                  {/* Active Project Read-Only Context + Map-Display Layer Visibility & Z-Order */}
                   <div className="space-y-1.5">
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={layersVisible.boundary}
-                          onChange={() => toggleLayer('boundary')}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-2.5 border-2 border-[#E31A1C] bg-transparent shrink-0" />
-                        <span>Xuduudka Beerta</span>
-                      </span>
-                    </label>
+                    {activeCase && (
+                      <div className="flex items-center justify-between gap-2 px-1 text-[10.5px] opacity-75">
+                        <span>Project-ka Furan:</span>
+                        <span className="font-bold truncate max-w-[165px]">
+                          {activeCase.caseName}
+                        </span>
+                      </div>
+                    )}
 
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={layersVisible.roads}
-                          onChange={() => toggleLayer('roads')}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-0.5 bg-[#0284C7] shrink-0" />
-                        <span>Dooxyada &amp; Jidadka Gudaha</span>
+                    <div className="flex items-center justify-between gap-2 px-1">
+                      <span className="text-[10.5px] font-bold opacity-75">
+                        Lakabyada &amp; Kala Horreynta (Order):
                       </span>
-                    </label>
+                    </div>
 
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={layersVisible.cityRoad}
-                          onChange={() => toggleLayer('cityRoad')}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-0.5 bg-[#F59E0B] shrink-0" />
-                        <span>Waddada Magaalada</span>
-                      </span>
-                    </label>
+                    {[...layerOrder].reverse().map((layerKey, revIdx, revArr) => {
+                      const blocksCount =
+                        currentHasMap && subdivisionResult
+                          ? subdivisionResult.blocks.filter(
+                              (b) => !(b.preservedProps && b.preservedProps.syntheticBlock === true)
+                            ).length
+                          : 0;
+                      const specialAreasCount = subdivisionResult?.specialAreas?.length || 0;
+                      const extraCount = subdivisionState.extraOverlayLayers?.length || 0;
+                      if (layerKey === 'specialAreas' && specialAreasCount === 0) return null;
+                      if (layerKey === 'extraLayers' && extraCount === 0) return null;
 
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={layersVisible.plots}
-                          onChange={() => toggleLayer('plots')}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-2.5 border border-slate-700 bg-white shrink-0" />
-                        <span>Plots</span>
-                      </span>
-                      <span className="text-[10.5px] opacity-75 tabular-nums">
-                        {visiblePlots.length}
-                      </span>
-                    </label>
+                      const layerMeta: Record<
+                        MapVectorLayerKey,
+                        { label: string; swatch: React.ReactNode; count?: number }
+                      > = {
+                        boundary: {
+                          label: 'Xuduudka Beerta',
+                          swatch: (
+                            <span className="w-3.5 h-2.5 border-2 border-[#E31A1C] bg-transparent shrink-0" />
+                          ),
+                        },
+                        roads: {
+                          label: 'Dooxyada & Jidadka Gudaha',
+                          swatch: <span className="w-3.5 h-0.5 bg-[#0284C7] shrink-0" />,
+                        },
+                        cityRoad: {
+                          label: 'Waddada Magaalada',
+                          swatch: <span className="w-3.5 h-0.5 bg-[#F59E0B] shrink-0" />,
+                        },
+                        plots: {
+                          label: 'Plots',
+                          swatch: (
+                            <span className="w-3.5 h-2.5 border border-slate-700 bg-white shrink-0" />
+                          ),
+                          count: visiblePlots.length,
+                        },
+                        blocks: {
+                          label: 'Blocks',
+                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#1D6F42] shrink-0" />,
+                          count: blocksCount,
+                        },
+                        specialAreas: {
+                          label: 'Aagagga Gaarka ah',
+                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#7C3AED] shrink-0" />,
+                          count: specialAreasCount,
+                        },
+                        extraLayers: {
+                          label: 'Lakabyada Dheeraadka ah',
+                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#38BDF8] shrink-0" />,
+                          count: extraCount,
+                        },
+                      };
+
+                      const meta = layerMeta[layerKey];
+                      return (
+                        <div
+                          key={layerKey}
+                          className="w-full flex items-center justify-between gap-1.5 font-semibold rounded-md px-1 py-0.5 hover:bg-current/5"
+                        >
+                          <label className="inline-flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={layersVisible[layerKey]}
+                              onChange={() => toggleLayer(layerKey)}
+                              className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
+                            />
+                            {meta.swatch}
+                            <span className="truncate">{meta.label}</span>
+                          </label>
+                          <div className="inline-flex items-center gap-1 shrink-0">
+                            {meta.count !== undefined && (
+                              <span className="text-[10.5px] opacity-75 tabular-nums mr-0.5">
+                                {meta.count}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={revIdx === 0}
+                              onClick={() => moveLayerInOrder(layerKey, 1)}
+                              aria-label={`Kor u qaad ${meta.label}`}
+                              title="Kor u qaad (Bring forward)"
+                              className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-20 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={revIdx === revArr.length - 1}
+                              onClick={() => moveLayerInOrder(layerKey, -1)}
+                              aria-label={`Hoos u dhig ${meta.label}`}
+                              title="Hoos u dhig (Send backward)"
+                              className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-20 cursor-pointer disabled:cursor-default"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
 
                     <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
                       <span className="inline-flex items-center gap-2">
@@ -5063,64 +5376,67 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                       </span>
                     </label>
 
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={layersVisible.blocks}
-                          onChange={() => toggleLayer('blocks')}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-2.5 rounded-xs bg-[#1D6F42] shrink-0" />
-                        <span>Blocks</span>
+                    {/* Labels & Display Properties for Active Project */}
+                    <div className="pt-1.5 mt-1 border-t border-current/10 space-y-1.5">
+                      <span className="block px-1 text-[10.5px] font-bold opacity-75">
+                        Sumadaha &amp; Muuqaalka (Labels &amp; Display):
                       </span>
-                      <span className="text-[10.5px] opacity-75 tabular-nums">
-                        {currentHasMap && subdivisionResult
-                          ? subdivisionResult.blocks.filter(
-                              (b) => !(b.preservedProps && b.preservedProps.syntheticBlock === true)
-                            ).length
-                          : 0}
-                      </span>
-                    </label>
-
-                    {(subdivisionResult?.specialAreas?.length || 0) > 0 && (
-                      <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                        <span className="inline-flex items-center gap-2">
+                      <div className="grid grid-cols-2 gap-1.5 px-1">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none">
                           <input
                             type="checkbox"
-                            checked={layersVisible.specialAreas}
-                            onChange={() => toggleLayer('specialAreas')}
+                            checked={showPlotLabels}
+                            onChange={(e) => setShowPlotLabels(e.target.checked)}
                             className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
                           />
-                          <span className="w-3.5 h-2.5 rounded-xs bg-[#7C3AED] shrink-0" />
-                          <span>Aagagga Gaarka ah</span>
+                          <span>Plot IDs</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={showBlockLabels}
+                            onChange={(e) => setShowBlockLabels(e.target.checked)}
+                            className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
+                          />
+                          <span>Block IDs</span>
+                        </label>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 px-1">
+                        <span className="text-[11px] font-semibold opacity-80">
+                          Midabka Plots:
                         </span>
-                        <span className="text-[10.5px] opacity-75 tabular-nums">
-                          {subdivisionResult?.specialAreas?.length || 0}
-                        </span>
-                      </label>
-                    )}
+                        <div className="inline-flex rounded-lg border border-current/20 p-0.5 text-[10px] font-bold">
+                          {[
+                            { val: 1, label: 'Buuxa' },
+                            { val: 0.6, label: 'Dhexe' },
+                            { val: 0.3, label: 'Khafiif' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => setPlotOpacityScale(opt.val)}
+                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
+                                Math.abs(plotOpacityScale - opt.val) < 0.05
+                                  ? 'bg-[#22C55E] text-[#05130B]'
+                                  : 'opacity-75 hover:opacity-100'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
 
                     {/* Extra GeoJSON Overlay Layers from 20+ simultaneous files */}
                     {subdivisionState.extraOverlayLayers &&
                       subdivisionState.extraOverlayLayers.length > 0 && (
                         <div className="pt-1.5 mt-1 border-t border-current/10 space-y-1">
-                          <label className="w-full flex items-center justify-between gap-2 font-bold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                            <span className="inline-flex items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={layersVisible.extraLayers}
-                                onChange={() => toggleLayer('extraLayers')}
-                                className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                              />
-                              <span>Lakabyada Dheeraadka ah</span>
-                            </span>
-                            <span className="text-[10.5px] opacity-75 tabular-nums">
-                              {subdivisionState.extraOverlayLayers.length}
-                            </span>
-                          </label>
+                          <div className="px-1 text-[10.5px] font-bold opacity-75">
+                            Lakabyada Dheeraadka ah ({subdivisionState.extraOverlayLayers.length}):
+                          </div>
                           {layersVisible.extraLayers && (
-                            <div className="max-h-32 overflow-y-auto pl-3 space-y-1">
+                            <div className="max-h-32 overflow-y-auto pl-2 space-y-1">
                               {subdivisionState.extraOverlayLayers.map((ex) => {
                                 const checked = !hiddenExtraLayerIds[ex.id];
                                 const totalFeats =
@@ -6191,10 +6507,62 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             isPlotSheetOpen ||
             isNashqadReportOpen ||
             isSpecialRoadsOpen ||
-            isSahankaAiOpen ||
+            isProjectManagementOpen ||
             officialCreateRequest !== null ||
             hasExternalOverlayOpen
         )}
+      />
+
+      {/* SINGLE PROJECT MANAGEMENT TRIGGER REPLACING OLD MEASURE BUTTON */}
+      {!(
+        openRightPanel !== null ||
+        isPlotSheetOpen ||
+        isNashqadReportOpen ||
+        isSpecialRoadsOpen ||
+        officialCreateRequest !== null ||
+        hasExternalOverlayOpen
+      ) && (
+        <div className="absolute right-3 bottom-20 sm:bottom-24 z-30 flex flex-col items-end pointer-events-auto">
+          <button
+            type="button"
+            data-testid="project-management-btn"
+            onClick={() => setIsProjectManagementOpen(true)}
+            aria-label="Project Management"
+            title="Project Management — Projects & Layers"
+            className="h-11 px-3.5 rounded-2xl bg-[#0B1220]/95 hover:bg-[#111C2E] border border-emerald-500/50 text-[#F8FAFC] shadow-2xl flex items-center gap-2 transition-transform active:scale-95 cursor-pointer"
+          >
+            <FolderOpen className="w-4 h-4 text-[#22C55E] stroke-[2.3] shrink-0" />
+            <span className="text-xs font-extrabold whitespace-nowrap">
+              Project Management
+            </span>
+          </button>
+        </div>
+      )}
+
+      <ProjectManagementModal
+        isOpen={isProjectManagementOpen}
+        onClose={() => setIsProjectManagementOpen(false)}
+        savedCases={savedCases}
+        activeCaseId={activeCaseId}
+        activeCase={activeCase || savedCases.find((c) => c.id === activeCaseId) || null}
+        onSelectProject={onSelectSavedCase}
+        onCreateProject={onCreateProject}
+        subdivisionState={subdivisionState}
+        subdivisionResult={subdivisionResult}
+        layersVisible={layersVisible}
+        onToggleMainLayer={(key) => toggleLayer(key)}
+        showHalfPlots={showHalfPlots}
+        onToggleHalfPlots={() => setShowHalfPlots((prev) => !prev)}
+        hiddenExtraLayerIds={hiddenExtraLayerIds}
+        onToggleExtraLayer={(exId) =>
+          setHiddenExtraLayerIds((prev) => ({ ...prev, [exId]: !prev[exId] }))
+        }
+        onEnsureExtraLayersMasterVisible={() =>
+          setLayersVisible((prev) => ({ ...prev, extraLayers: true }))
+        }
+        onZoomToLayer={zoomToTargetLayerKey}
+        onUpdateSubdivisionState={onUpdateSubdivisionState}
+        onNotify={onNotify}
       />
 
       <MapMeasurementManager
@@ -6205,6 +6573,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         officialCreateRequest={officialCreateRequest}
         onCompleteOfficialCreate={handleCompleteOfficialCreate}
         onCancelOfficialCreate={() => setOfficialCreateRequest(null)}
+        hideFloatingMeasureButton={true}
       />
 
       {isSpecialRoadsOpen && onUpdateSubdivisionState && (
@@ -6216,18 +6585,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           onUpdateSubdivisionState={onUpdateSubdivisionState}
           canUndo={canUndo}
           onUndo={onUndo}
-          onNotify={onNotify}
-        />
-      )}
-
-      {isSahankaAiOpen && (
-        <SahankaAiModal
-          subdivisionState={subdivisionState}
-          onClose={() => setIsSahankaAiOpen(false)}
-          onApplyNashqadState={(nextState, summary) => {
-            handleApplyNashqadFromFab(nextState, summary);
-            setIsSahankaAiOpen(false);
-          }}
           onNotify={onNotify}
         />
       )}

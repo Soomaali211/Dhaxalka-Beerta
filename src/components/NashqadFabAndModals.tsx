@@ -450,9 +450,7 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
     };
 
     const nextState: LandSubdivisionState = {
-      ...(subdivisionState.boundaryItems.length > 0
-        ? subdivisionState
-        : createEmptyLandSubdivisionState()),
+      ...subdivisionState,
       boundaryItems: [boundaryItem],
       boundaryFileName: fileName,
       selectedBoundaryIndex: 0,
@@ -1179,7 +1177,7 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
                     <div className="rounded-lg bg-amber-950/45 border border-amber-500/40 px-2.5 py-2 text-[11px] text-amber-200 font-semibold flex items-start gap-2">
                       <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
                       <span>
-                        Khariidad hore ayaa furan. Xaqiiji lakabyada si aad u beddesho xogta hadda jirta.
+                        Mashruucan hore ayuu xog u leeyahay. Lakabyada cusub waxaa lagu biirinayaa mashruuca hadda furan iyadoon xogtii hore la tirtirin.
                       </span>
                     </div>
                   )}

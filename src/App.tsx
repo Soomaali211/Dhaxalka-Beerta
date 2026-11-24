@@ -53,6 +53,7 @@ import {
   createNewManagedCase,
   doesSubdivisionHaveGeometry,
   generateUniqueCaseReference,
+  hasAnySubdivisionLayers,
   hydrateCaseSubdivisionSnapshot,
   hydrateSavedCasesArray,
 } from './utils/caseManagementEngine';
@@ -524,6 +525,7 @@ export default function App() {
     if (!activeCaseId) return;
     const heirCountNow = calculationResult.heirShares.reduce((sum, h) => sum + h.count, 0);
     const hasMapNow = doesSubdivisionHaveGeometry(subdivisionState);
+    const hasLayersNow = hasAnySubdivisionLayers(subdivisionState);
     const unifiedNow = computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, hasMapNow);
 
     setSavedCases((prev) =>
@@ -550,9 +552,10 @@ export default function App() {
           fullPlotsCount: unifiedNow.fullPlotsCount,
           validHalfPlotsCount: unifiedNow.halfPlotsCount,
           clippedPlotsCount: unifiedNow.clippedPlotsCount,
-          landSubdivisionSnapshot: hasMapNow
-            ? cloneSubdivisionStateIsolated(subdivisionState)
-            : createEmptyLandSubdivisionState(),
+          landSubdivisionSnapshot:
+            hasMapNow || hasLayersNow
+              ? cloneSubdivisionStateIsolated(subdivisionState)
+              : createEmptyLandSubdivisionState(),
         };
       })
     );
@@ -812,6 +815,67 @@ export default function App() {
       `"${rec.caseName}" waa la abuuray — ku soo shub GeoJSON/KML ama ka bilow khariidadda.`
     );
   };
+
+  // Create and immediately open a new empty Project from Khariidad Project Management
+  const handleCreateProjectFromMap = useCallback(
+    (params: {
+      caseName: string;
+      description?: string;
+    }): { ok: true; caseRecord: SavedInheritanceCase } | { ok: false; errorSomali: string } => {
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const created = createNewManagedCase({
+        caseName: params.caseName.trim() || `Mashruuc Beerta #${savedCases.length + 1}`,
+        referenceNumber: generateUniqueCaseReference(savedCases, todayStr),
+        caseDate: todayStr,
+        description: params.description?.trim() || '',
+        status: 'cusub',
+        deceasedName: '',
+        currency,
+        existingCases: savedCases,
+        explicitlyConfirmedSubdivision: null,
+      });
+      if (created.ok === false) {
+        showToast('Lama Abuurin Mashruuca', created.errorSomali);
+        return created;
+      }
+
+      const rec = created.caseRecord;
+      const isolatedSub = createEmptyLandSubdivisionState();
+      const nextHeirs = JSON.parse(JSON.stringify(rec.heirsInput)) as HeirsInput;
+      const nextAssets = JSON.parse(JSON.stringify(rec.assets)) as EstateAssetItem[];
+      const nextDeductions = JSON.parse(JSON.stringify(rec.deductions)) as EstateDeductionItem[];
+
+      skipUndoPushRef.current = true;
+      setUndoHistoriesByCaseId((prev) => ({
+        ...prev,
+        [rec.id]: createUndoRedoHistory(
+          {
+            caseId: rec.id,
+            heirsInput: nextHeirs,
+            assets: nextAssets,
+            deductions: nextDeductions,
+            currency,
+            subdivisionState: isolatedSub,
+          },
+          'Abuurista Mashruuca'
+        ),
+      }));
+
+      setSavedCases((prev) => [rec, ...prev]);
+      setActiveCaseId(rec.id);
+      setHeirsInput(nextHeirs);
+      setAssets(nextAssets);
+      setDeductions(nextDeductions);
+      setSubdivisionState(isolatedSub);
+      setActiveDestination('khariidad');
+      showToast(
+        `Project Cusub · ${rec.referenceNumber}`,
+        `"${rec.caseName}" waa la abuuray waana la furay. Hadda ku soo geli xogta adoo adeegsanaya Import (+).`
+      );
+      return { ok: true, caseRecord: rec };
+    },
+    [currency, savedCases, showToast]
+  );
 
   // Duplicate existing geographic project independently (no layout duplication)
   const handleDuplicateProject = useCallback(
@@ -1431,6 +1495,7 @@ export default function App() {
           {activeDestination === 'khariidad' && (
             <InteractiveGisMapDashboard
               activeCaseId={activeCaseId}
+              activeCase={activeCase}
               currentHasMap={currentHasMap}
               subdivisionState={subdivisionState}
               subdivisionResult={subdivisionResult}
@@ -1439,6 +1504,7 @@ export default function App() {
               selectedTargetScope={selectedTargetScope}
               onSelectTargetScope={setSelectedTargetScope}
               onSelectSavedCase={handleSelectSavedCase}
+              onCreateProject={handleCreateProjectFromMap}
               onLoadSampleFarmForActiveCase={handleLoadSampleFarmForActiveCase}
               onUploadGeoJsonFile={handleQuickGeoJsonUploadFromDashboard}
               onUploadGeoJsonFiles={handleGeoJsonFilesUploadFromDashboard}
@@ -1479,6 +1545,7 @@ export default function App() {
             <KaydSavedMapsView
               savedCases={savedCases}
               activeCaseId={activeCaseId}
+              liveSubdivisionState={subdivisionState}
               liveSubdivisionResult={subdivisionResult}
               allPrintLayouts={allPrintLayouts}
               onOpenProjectOnMap={handleOpenProjectByIdOnMap}
@@ -1491,6 +1558,7 @@ export default function App() {
               onRenameLayout={handleRenameLayoutFromKayd}
               onDeleteLayout={handleDeleteLayoutFromKayd}
               onOpenBackupRestore={() => setIsBackupRestoreOpen(true)}
+              onNotify={showToast}
             />
           )}
         </main>

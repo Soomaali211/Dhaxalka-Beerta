@@ -2501,9 +2501,203 @@ function detectExplicitPlotNooca(props: Record<string, unknown>): 'dhammaystiran
   return null;
 }
 
+function geoItemFingerprint(item: ParsedGeoItem): string {
+  const first = item.coords[0];
+  const last = item.coords[item.coords.length - 1];
+  const fx = first ? first[0].toFixed(5) : '0';
+  const fy = first ? first[1].toFixed(5) : '0';
+  const lx = last ? last[0].toFixed(5) : '0';
+  const ly = last ? last[1].toFixed(5) : '0';
+  return `${item.type}:${item.coords.length}:${fx},${fy}:${lx},${ly}`;
+}
+
+function mergeUniqueParsedGeoItems(
+  existing: ParsedGeoItem[] | undefined,
+  incoming: ParsedGeoItem[]
+): ParsedGeoItem[] {
+  const prev = Array.isArray(existing) ? existing : [];
+  if (prev.length === 0) return incoming;
+  if (incoming.length === 0) return prev;
+  const seen = new Set(prev.map(geoItemFingerprint));
+  const merged = [...prev];
+  incoming.forEach((item) => {
+    const fp = geoItemFingerprint(item);
+    if (!seen.has(fp)) {
+      seen.add(fp);
+      merged.push(item);
+    }
+  });
+  return merged;
+}
+
+function mergeUniqueWadiLinesLonLat(
+  existing: PrebuiltGeoJsonSubdivision['wadiLinesLonLat'] | undefined,
+  incoming: NonNullable<PrebuiltGeoJsonSubdivision['wadiLinesLonLat']>
+): NonNullable<PrebuiltGeoJsonSubdivision['wadiLinesLonLat']> {
+  const prev = Array.isArray(existing) ? existing : [];
+  if (prev.length === 0) return incoming;
+  if (incoming.length === 0) return prev;
+  const fpOf = (w: { coords: Point2D[] }) => {
+    const f = w.coords[0];
+    const l = w.coords[w.coords.length - 1];
+    return `${w.coords.length}:${f ? f[0].toFixed(5) : '0'},${f ? f[1].toFixed(5) : '0'}:${l ? l[0].toFixed(5) : '0'},${l ? l[1].toFixed(5) : '0'}`;
+  };
+  const seen = new Set(prev.map(fpOf));
+  const merged = [...prev];
+  incoming.forEach((w) => {
+    const fp = fpOf(w);
+    if (!seen.has(fp)) {
+      seen.add(fp);
+      merged.push(w);
+    }
+  });
+  return merged;
+}
+
+function mergeExtraOverlayLayers(
+  existing: ExtraGeoJsonOverlayLayer[] | undefined,
+  incoming: ExtraGeoJsonOverlayLayer[]
+): ExtraGeoJsonOverlayLayer[] {
+  const prev = Array.isArray(existing) ? existing : [];
+  if (prev.length === 0) return incoming;
+  if (incoming.length === 0) return prev;
+  const merged = [...prev];
+  const usedIds = new Set(prev.map((l) => l.id));
+  const fpOf = (l: ExtraGeoJsonOverlayLayer) => {
+    const firstPoly = l.polygonsLonLat[0]?.ring[0];
+    const firstLine = l.linesLonLat[0]?.coords[0];
+    const firstPt = l.pointsLonLat[0]?.coord;
+    const anchor = firstPoly || firstLine || firstPt;
+    return `${l.name.toLowerCase()}:${l.featureCount}:${anchor ? `${anchor[0].toFixed(5)},${anchor[1].toFixed(5)}` : 'none'}`;
+  };
+  const seenFps = new Set(prev.map(fpOf));
+  incoming.forEach((layer, idx) => {
+    const fp = fpOf(layer);
+    if (seenFps.has(fp)) return;
+    seenFps.add(fp);
+    let nextId = layer.id;
+    while (usedIds.has(nextId)) {
+      nextId = `${layer.id}_m${merged.length}_${idx}`;
+    }
+    usedIds.add(nextId);
+    merged.push({
+      ...layer,
+      id: nextId,
+      colorHex: EXTRA_LAYER_PALETTE[(prev.length + idx) % EXTRA_LAYER_PALETTE.length],
+    });
+  });
+  return merged;
+}
+
+function mergeRecognizedFileLists(
+  existing: NashqadFileRecognitionItem[] | undefined,
+  incoming: NashqadFileRecognitionItem[]
+): NashqadFileRecognitionItem[] {
+  const prev = Array.isArray(existing) ? existing : [];
+  if (prev.length === 0) return incoming;
+  const seen = new Set(prev.map((r) => `${r.role}:${r.fileName.toLowerCase()}`));
+  const merged = [...prev];
+  incoming.forEach((r) => {
+    const key = `${r.role}:${r.fileName.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(r);
+    }
+  });
+  return merged;
+}
+
+function extractAncillaryLayersFromInspectedFiles(
+  wadisFiles: InspectedNashqadFile[],
+  roadsFiles: InspectedNashqadFile[],
+  specialAreaFiles: InspectedNashqadFile[],
+  extraLayerFiles: InspectedNashqadFile[]
+) {
+  const wadiItems: ParsedGeoItem[] = [];
+  const wadiLinesLonLat: NonNullable<PrebuiltGeoJsonSubdivision['wadiLinesLonLat']> = [];
+  wadisFiles.forEach((wf) => {
+    const baseName = wf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Dooxa';
+    wf.lines.forEach((ln, idx) => {
+      const label = String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`);
+      wadiItems.push({ name: label, type: 'Line', coords: ln.coordsRaw, rawProperties: ln.properties });
+      wadiLinesLonLat.push({ name: label, coords: ln.coordsRaw, rawProperties: ln.properties });
+    });
+    wf.polygons.forEach((poly, idx) => {
+      const label = String(poly.properties?.name ?? poly.properties?.Name ?? `${baseName} ${idx + 1}`);
+      wadiItems.push({ name: label, type: 'Polygon', coords: poly.ringRaw, rawProperties: poly.properties });
+      wadiLinesLonLat.push({
+        name: label,
+        coords: [...poly.ringRaw, poly.ringRaw[0]],
+        rawProperties: poly.properties,
+      });
+    });
+  });
+
+  const roadItems: ParsedGeoItem[] = [];
+  roadsFiles.forEach((rf) => {
+    const baseName = rf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Waddo';
+    rf.lines.forEach((ln, idx) => {
+      roadItems.push({
+        name: String(ln.properties?.name ?? ln.properties?.Name ?? `${baseName} ${idx + 1}`),
+        type: 'Line',
+        coords: ln.coordsRaw,
+        rawProperties: ln.properties,
+      });
+    });
+    rf.polygons.forEach((poly, idx) => {
+      roadItems.push({
+        name: String(poly.properties?.name ?? poly.properties?.Name ?? `${baseName} ${idx + 1}`),
+        type: 'Polygon',
+        coords: poly.ringRaw,
+        rawProperties: poly.properties,
+      });
+    });
+  });
+
+  const specialAreaItems: ParsedGeoItem[] = [];
+  specialAreaFiles.forEach((sf) => {
+    const baseName = sf.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || 'Aag Gaar Ah';
+    sf.polygons.forEach((poly, idx) => {
+      specialAreaItems.push({
+        name: String(
+          poly.properties?.name ??
+            poly.properties?.Name ??
+            poly.properties?.magaca ??
+            (sf.polygons.length === 1 ? baseName : `${baseName} ${idx + 1}`)
+        ),
+        type: 'Polygon',
+        coords: poly.ringRaw,
+        rawProperties: poly.properties,
+      });
+    });
+  });
+
+  const extraOverlayLayers: ExtraGeoJsonOverlayLayer[] = extraLayerFiles.map((ef, idx) => {
+    const cleanTitle = ef.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '') || `Lakab ${idx + 1}`;
+    const getFeatLabel = (props: Record<string, unknown>) => {
+      const v = props.name ?? props.Name ?? props.magaca ?? props.label ?? props.id ?? props.ID;
+      return v !== undefined && v !== null && String(v).trim() !== ''
+        ? `${cleanTitle}: ${String(v).trim()}`
+        : cleanTitle;
+    };
+    return {
+      id: ef.id,
+      name: cleanTitle,
+      colorHex: EXTRA_LAYER_PALETTE[idx % EXTRA_LAYER_PALETTE.length],
+      featureCount: ef.featureCount,
+      polygonsLonLat: ef.polygons.map((p) => ({ ring: p.ringRaw, label: getFeatLabel(p.properties) })),
+      linesLonLat: ef.lines.map((l) => ({ coords: l.coordsRaw, label: getFeatLabel(l.properties) })),
+      pointsLonLat: ef.points.map((pt) => ({ coord: pt.coordRaw, label: getFeatLabel(pt.properties) })),
+    };
+  });
+
+  return { wadiItems, wadiLinesLonLat, roadItems, specialAreaItems, extraOverlayLayers };
+}
+
 /**
  * WORKFLOW 2 STEP B: Builds unified `LandSubdivisionState` & report summary from 1 to 20+ classified files.
- * Merges boundary, blocks, plots, wadis/streams, roads, special areas, and extra GIS overlay layers cleanly.
+ * Merges boundary, blocks, plots, wadis/streams, roads, special areas, and extra GIS overlay layers cleanly
+ * into the active project's previousState without wiping existing layers.
  * Gracefully handles missing core layers (e.g., `"blocks.geojson lama helin"`).
  */
 export function buildNashqadBeerState(
@@ -2647,12 +2841,15 @@ export function buildNashqadBeerState(
         };
       });
 
-      const allRecognized: NashqadFileRecognitionItem[] = activeFiles.map((f) => ({
-        fileName: f.fileName,
-        role: f.detectedRole as NashqadFileRecognitionItem['role'],
-        featureCount: f.featureCount,
-        recognizedBy: f.recognizedBy,
-      }));
+      const allRecognized: NashqadFileRecognitionItem[] = mergeRecognizedFileLists(
+        previousState?.nashqadSummary?.recognizedFiles,
+        activeFiles.map((f) => ({
+          fileName: f.fileName,
+          role: f.detectedRole as NashqadFileRecognitionItem['role'],
+          featureCount: f.featureCount,
+          recognizedBy: f.recognizedBy,
+        }))
+      );
 
       const mergedSummary: NashqadWorkflowSummary = {
         ...autoSamee.summary,
@@ -2660,34 +2857,53 @@ export function buildNashqadBeerState(
         missingFileMessages: [],
       };
 
+      const mergedSpecialAreas = mergeUniqueParsedGeoItems(
+        previousState?.specialAreaItems,
+        specialAreaItems
+      );
+      const mergedWadis = mergeUniqueParsedGeoItems(previousState?.wadiItems, wadiItems);
+      const mergedRoads = mergeUniqueParsedGeoItems(previousState?.roadItems, roadItems);
+      const mergedExtras = mergeExtraOverlayLayers(
+        previousState?.extraOverlayLayers,
+        extraOverlayLayers
+      );
+      const mergedWadiLonLat = mergeUniqueWadiLinesLonLat(
+        previousState?.prebuiltSubdivision?.wadiLinesLonLat,
+        wadiLinesLonLat
+      );
+
       const mergedNextState: LandSubdivisionState = {
         ...autoSamee.nextState,
         specialAreaItems:
-          specialAreaItems.length > 0 ? specialAreaItems : autoSamee.nextState.specialAreaItems,
+          mergedSpecialAreas.length > 0 ? mergedSpecialAreas : autoSamee.nextState.specialAreaItems,
         specialAreaFileName:
           specialAreaFiles.length > 0
-            ? specialAreaFiles.map((f) => f.fileName).join(', ')
+            ? [previousState?.specialAreaFileName, ...specialAreaFiles.map((f) => f.fileName)]
+                .filter((s) => s && !s.startsWith('GeoJSON polygon'))
+                .join(', ')
             : autoSamee.nextState.specialAreaFileName,
-        wadiItems: wadiItems.length > 0 ? wadiItems : autoSamee.nextState.wadiItems,
+        wadiItems: mergedWadis.length > 0 ? mergedWadis : autoSamee.nextState.wadiItems,
         wadiFileName:
           wadisFiles.length > 0
-            ? wadisFiles.map((f) => f.fileName).join(', ')
+            ? [previousState?.wadiFileName, ...wadisFiles.map((f) => f.fileName)]
+                .filter(Boolean)
+                .join(', ')
             : autoSamee.nextState.wadiFileName,
-        roadItems: roadItems.length > 0 ? roadItems : autoSamee.nextState.roadItems,
+        roadItems: mergedRoads.length > 0 ? mergedRoads : autoSamee.nextState.roadItems,
         roadFileName:
           roadsFiles.length > 0
-            ? roadsFiles.map((f) => f.fileName).join(', ')
+            ? [previousState?.roadFileName, ...roadsFiles.map((f) => f.fileName)]
+                .filter(Boolean)
+                .join(', ')
             : autoSamee.nextState.roadFileName,
         extraOverlayLayers:
-          extraOverlayLayers.length > 0
-            ? extraOverlayLayers
-            : autoSamee.nextState.extraOverlayLayers,
+          mergedExtras.length > 0 ? mergedExtras : autoSamee.nextState.extraOverlayLayers,
         prebuiltSubdivision: autoSamee.nextState.prebuiltSubdivision
           ? {
               ...autoSamee.nextState.prebuiltSubdivision,
               wadiLinesLonLat:
-                wadiLinesLonLat.length > 0
-                  ? wadiLinesLonLat
+                mergedWadiLonLat.length > 0
+                  ? mergedWadiLonLat
                   : autoSamee.nextState.prebuiltSubdivision.wadiLinesLonLat,
             }
           : autoSamee.nextState.prebuiltSubdivision,
@@ -2698,17 +2914,152 @@ export function buildNashqadBeerState(
     }
   }
 
-  const missingFileMessages: string[] = [];
-  if (boundaryFiles.length === 0) missingFileMessages.push('xuduudaha.geojson lama helin');
-  if (blocksFiles.length === 0) missingFileMessages.push('blocks.geojson lama helin');
-  if (plotsFiles.length === 0) missingFileMessages.push('plots.geojson lama helin');
+  // If Active Project already holds a procedural subdivision (boundary + sample block, prebuiltSubdivision === null)
+  // AND incoming files are purely ancillary layers (wadis, roads, special_area, extra_layer), merge cleanly without replacing procedural subdivision!
+  if (
+    previousState &&
+    !previousState.prebuiltSubdivision &&
+    previousState.boundaryItems.length > 0 &&
+    boundaryFiles.length === 0 &&
+    blocksFiles.length === 0 &&
+    plotsFiles.length === 0
+  ) {
+    const ancillary = extractAncillaryLayersFromInspectedFiles(
+      wadisFiles,
+      roadsFiles,
+      specialAreaFiles,
+      extraLayerFiles
+    );
+    const mergedWadis = mergeUniqueParsedGeoItems(previousState.wadiItems, ancillary.wadiItems);
+    const mergedRoads = mergeUniqueParsedGeoItems(previousState.roadItems, ancillary.roadItems);
+    const mergedSpecialAreas = mergeUniqueParsedGeoItems(
+      previousState.specialAreaItems,
+      ancillary.specialAreaItems
+    );
+    const mergedExtras = mergeExtraOverlayLayers(
+      previousState.extraOverlayLayers,
+      ancillary.extraOverlayLayers
+    );
 
-  // Collect all WGS84 coordinates across ALL active files for shared UTM projection
+    const activeBoundary =
+      previousState.boundaryItems[previousState.selectedBoundaryIndex] ||
+      previousState.boundaryItems[0];
+    const activeSample =
+      previousState.selectedSampleIndex >= 0
+        ? previousState.sampleCandidates[previousState.selectedSampleIndex] || null
+        : null;
+    const recomputed = computeLandSubdivision(
+      activeBoundary,
+      activeSample,
+      previousState.params,
+      null,
+      mergedSpecialAreas
+    );
+    const newRecognized: NashqadFileRecognitionItem[] = activeFiles.map((f) => ({
+      fileName: f.fileName,
+      role: f.detectedRole as NashqadFileRecognitionItem['role'],
+      featureCount: f.featureCount,
+      recognizedBy: f.recognizedBy,
+    }));
+    const mergedRecognized = mergeRecognizedFileLists(
+      previousState.nashqadSummary?.recognizedFiles,
+      newRecognized
+    );
+
+    const prevSum = previousState.nashqadSummary;
+    const summary: NashqadWorkflowSummary = {
+      mode: prevSum?.mode || 'soo_geli_nashqad',
+      createdAt: new Date().toISOString(),
+      recognizedFiles: mergedRecognized,
+      missingFileMessages: prevSum?.missingFileMessages || [],
+      blocksCount: recomputed ? recomputed.blocks.length : prevSum?.blocksCount || 0,
+      fullPlotsCount: recomputed ? recomputed.plots.length : prevSum?.fullPlotsCount || 0,
+      halfPlotsCount:
+        recomputed?.halfPlotSummary?.validHalfPlotsCount ??
+        recomputed?.htmlHalves?.length ??
+        prevSum?.halfPlotsCount ??
+        0,
+      totalPlotsAreaSqM:
+        recomputed
+          ? +recomputed.plots
+              .reduce((s, p) => s + (p.calculatedAreaSqM ?? previousState.params.pw * previousState.params.pd), 0)
+              .toFixed(2)
+          : prevSum?.totalPlotsAreaSqM || 0,
+      boundaryAreaSqM: recomputed ? +recomputed.barea.toFixed(2) : prevSum?.boundaryAreaSqM || 0,
+      standardPlotAreaSqM: prevSum?.standardPlotAreaSqM || 500,
+      sampleBlockAlignment: prevSum?.sampleBlockAlignment || null,
+      duplicateSkippedCount: 0,
+    };
+
+    const nextState: LandSubdivisionState = {
+      ...previousState,
+      wadiItems: mergedWadis,
+      wadiFileName:
+        wadisFiles.length > 0
+          ? [previousState.wadiFileName, ...wadisFiles.map((f) => f.fileName)]
+              .filter(Boolean)
+              .join(', ')
+          : previousState.wadiFileName,
+      roadItems: mergedRoads,
+      roadFileName:
+        roadsFiles.length > 0
+          ? [previousState.roadFileName, ...roadsFiles.map((f) => f.fileName)]
+              .filter(Boolean)
+              .join(', ')
+          : previousState.roadFileName,
+      specialAreaItems: mergedSpecialAreas,
+      specialAreaFileName:
+        specialAreaFiles.length > 0
+          ? [previousState.specialAreaFileName, ...specialAreaFiles.map((f) => f.fileName)]
+              .filter((s) => s && !s.startsWith('GeoJSON polygon'))
+              .join(', ')
+          : previousState.specialAreaFileName,
+      extraOverlayLayers: mergedExtras,
+      nashqadSummary: summary,
+      auditHistory: [
+        createAuditEntry(
+          'geojson_import',
+          `Lakabyo cusub (${activeFiles.length} fayl) ayaa lagu daray mashruuca furan iyadoo xogtii hore la ilaaliyey.`
+        ),
+        ...(previousState.auditHistory || []).slice(0, 49),
+      ],
+    };
+
+    return { ok: true, nextState, summary };
+  }
+
+  const prevPrebuilt = previousState?.prebuiltSubdivision || null;
+  const prevBoundaryItem =
+    previousState?.boundaryItems?.[previousState.selectedBoundaryIndex] ||
+    previousState?.boundaryItems?.[0] ||
+    null;
+  const hasExistingBoundary =
+    boundaryFiles.length > 0 ||
+    Boolean(prevBoundaryItem && prevBoundaryItem.coords.length >= 3) ||
+    Boolean(prevPrebuilt?.boundaryRingLonLat && prevPrebuilt.boundaryRingLonLat.length >= 3);
+  const hasExistingBlocks =
+    blocksFiles.length > 0 || Boolean(prevPrebuilt && prevPrebuilt.blocks.length > 0);
+  const hasExistingPlots =
+    plotsFiles.length > 0 || Boolean(prevPrebuilt && prevPrebuilt.plots.length > 0);
+
+  const missingFileMessages: string[] = [];
+  if (!hasExistingBoundary) missingFileMessages.push('xuduudaha.geojson lama helin');
+  if (!hasExistingBlocks) missingFileMessages.push('blocks.geojson lama helin');
+  if (!hasExistingPlots) missingFileMessages.push('plots.geojson lama helin');
+
+  // Collect all WGS84 coordinates across ALL active files (+ existing project geometry) for shared UTM projection
   const allPtsLonLat: Point2D[] = [];
   for (const f of activeFiles) {
     f.polygons.forEach((p) => p.ringRaw.forEach((pt) => allPtsLonLat.push(pt)));
     f.lines.forEach((l) => l.coordsRaw.forEach((pt) => allPtsLonLat.push(pt)));
     f.points.forEach((pt) => allPtsLonLat.push(pt.coordRaw));
+  }
+  if (prevPrebuilt) {
+    prevPrebuilt.boundaryRingLonLat?.forEach((pt) => allPtsLonLat.push(pt));
+    prevPrebuilt.blocks.forEach((b) => b.ringLonLat.forEach((pt) => allPtsLonLat.push(pt)));
+    prevPrebuilt.plots.forEach((p) => p.ringLonLat.forEach((pt) => allPtsLonLat.push(pt)));
+  } else if (prevBoundaryItem) {
+    prevBoundaryItem.coords.forEach((pt) => allPtsLonLat.push(pt));
   }
 
   if (allPtsLonLat.length < 3) {
@@ -2720,7 +3071,7 @@ export function buildNashqadBeerState(
 
   const { fwd, epsg } = buildUtmProjectorsFromLonLat(allPtsLonLat);
 
-  // 1. Boundary Ring
+  // 1. Boundary Ring (use newly uploaded boundary or preserve existing Active Project boundary)
   let boundaryRingLonLat: Point2D[] | null = null;
   let boundaryAreaSqM = 0;
 
@@ -2752,7 +3103,18 @@ export function buildNashqadBeerState(
       boundaryRingLonLat = bestRing;
       boundaryAreaSqM = +bestArea.toFixed(2);
     }
+  } else if (prevPrebuilt?.boundaryRingLonLat && prevPrebuilt.boundaryRingLonLat.length >= 3) {
+    boundaryRingLonLat = prevPrebuilt.boundaryRingLonLat;
+    boundaryAreaSqM = +Math.abs(shoelaceArea(boundaryRingLonLat.map(fwd))).toFixed(2);
+  } else if (prevBoundaryItem && prevBoundaryItem.coords.length >= 3) {
+    boundaryRingLonLat = prevBoundaryItem.coords;
+    boundaryAreaSqM = +Math.abs(shoelaceArea(boundaryRingLonLat.map(fwd))).toFixed(2);
   }
+
+  const hasExplicitBoundaryRing =
+    boundaryFiles.length > 0 ||
+    Boolean(prevPrebuilt?.boundaryRingLonLat && prevPrebuilt.boundaryRingLonLat.length >= 3) ||
+    Boolean(prevBoundaryItem && prevBoundaryItem.coords.length >= 3);
 
   if (!boundaryRingLonLat) {
     const hullWgs = convexHull(allPtsLonLat);
@@ -2781,6 +3143,22 @@ export function buildNashqadBeerState(
   const prebuiltBlocks: PrebuiltGeoJsonSubdivision['blocks'] = [];
   const blockUtmRingsForLookup: { id: string; ringUtm: Point2D[]; centerUtm: Point2D }[] = [];
   let duplicateSkippedCount = 0;
+
+  // Preserve existing prebuilt blocks in Active Project before appending newly imported blocks
+  if (prevPrebuilt && prevPrebuilt.blocks.length > 0) {
+    prevPrebuilt.blocks.forEach((existingBlk) => {
+      const ringUtm = existingBlk.ringLonLat.map(fwd);
+      if (ringUtm.length < 3) return;
+      const cx = ringUtm.reduce((s, q) => s + q[0], 0) / ringUtm.length;
+      const cy = ringUtm.reduce((s, q) => s + q[1], 0) / ringUtm.length;
+      prebuiltBlocks.push(existingBlk);
+      blockUtmRingsForLookup.push({
+        id: existingBlk.id,
+        ringUtm,
+        centerUtm: [cx, cy],
+      });
+    });
+  }
 
   blocksFiles.forEach((bf) => {
     if (dedicatedSampleBlockFile && bf.id === dedicatedSampleBlockFile.id && blocksFiles.length >= 2) {
@@ -2840,7 +3218,7 @@ export function buildNashqadBeerState(
     });
   });
 
-  // 3. Plots Layer (merged across 1 to 20+ plot/category/half-plot files!)
+  // 3. Plots Layer (merged across existing Active Project plots + 1 to 20+ incoming plot/category/half-plot files!)
   const rawPlotRecords: {
     ringLonLat: Point2D[];
     ringUtm: Point2D[];
@@ -2849,6 +3227,29 @@ export function buildNashqadBeerState(
     props: Record<string, unknown>;
     explicitNooca: 'dhammaystiran' | 'half' | null;
   }[] = [];
+
+  if (prevPrebuilt && prevPrebuilt.plots.length > 0) {
+    prevPrebuilt.plots.forEach((existingPlot) => {
+      const ringUtm = existingPlot.ringLonLat.map(fwd);
+      const areaSqM = +Math.abs(shoelaceArea(ringUtm)).toFixed(2);
+      if (areaSqM < 0.2) return;
+      const cx = ringUtm.reduce((s, q) => s + q[0], 0) / (ringUtm.length || 1);
+      const cy = ringUtm.reduce((s, q) => s + q[1], 0) / (ringUtm.length || 1);
+      const existingProps: Record<string, unknown> = {
+        ...(existingPlot.rawProperties || {}),
+        id: existingPlot.id,
+        block: existingPlot.blockId,
+      };
+      rawPlotRecords.push({
+        ringLonLat: existingPlot.ringLonLat,
+        ringUtm,
+        centerUtm: [cx, cy],
+        areaSqM,
+        props: existingProps,
+        explicitNooca: detectExplicitPlotNooca(existingProps),
+      });
+    });
+  }
 
   plotsFiles.forEach((pf) => {
     const fileCategory = inferNamedCategoryFromFileName(pf.fileName);
@@ -3131,16 +3532,21 @@ export function buildNashqadBeerState(
 
   totalPlotsAreaSqM = +totalPlotsAreaSqM.toFixed(2);
 
-  const recognizedFiles: NashqadFileRecognitionItem[] = activeFiles.map((f) => ({
-    fileName: f.fileName,
-    role: f.detectedRole as NashqadFileRecognitionItem['role'],
-    featureCount: f.featureCount,
-    recognizedBy: f.recognizedBy,
-  }));
+  const recognizedFiles: NashqadFileRecognitionItem[] = mergeRecognizedFileLists(
+    previousState?.nashqadSummary?.recognizedFiles,
+    activeFiles.map((f) => ({
+      fileName: f.fileName,
+      role: f.detectedRole as NashqadFileRecognitionItem['role'],
+      featureCount: f.featureCount,
+      recognizedBy: f.recognizedBy,
+    }))
+  );
 
   // Detect bearing / dimension discrepancy if a Sample Block file was uploaded alongside prebuilt blocks/plots
-  let multiFileSampleAlignment: SampleBlockAlignmentInfo | null = null;
-  let multiFileSampleCandidates: SampleBlockCandidate[] = [];
+  let multiFileSampleAlignment: SampleBlockAlignmentInfo | null =
+    prevPrebuilt?.sampleBlockAlignment || null;
+  let multiFileSampleCandidates: SampleBlockCandidate[] =
+    previousState?.sampleCandidates || [];
   if (dedicatedSampleBlockFile && dedicatedSampleBlockFile.polygons.length > 0) {
     const smpRingLonLat = dedicatedSampleBlockFile.polygons[0].ringRaw;
     const smpRingUtm = extractFirstCleanSampleRingUtm(smpRingLonLat.map(fwd));
@@ -3211,7 +3617,24 @@ export function buildNashqadBeerState(
             coords: boundaryRingLonLat,
           },
         ]
+      : previousState?.boundaryItems && previousState.boundaryItems.length > 0
+      ? previousState.boundaryItems
       : [];
+
+  const mergedWadiItems = mergeUniqueParsedGeoItems(previousState?.wadiItems, wadiItems);
+  const mergedWadiLinesLonLat = mergeUniqueWadiLinesLonLat(
+    prevPrebuilt?.wadiLinesLonLat,
+    wadiLinesLonLat
+  );
+  const mergedRoadItems = mergeUniqueParsedGeoItems(previousState?.roadItems, roadItems);
+  const mergedSpecialAreaItems = mergeUniqueParsedGeoItems(
+    previousState?.specialAreaItems,
+    specialAreaItems
+  );
+  const mergedExtraOverlayLayers = mergeExtraOverlayLayers(
+    previousState?.extraOverlayLayers,
+    extraOverlayLayers
+  );
 
   const sourceLabel =
     activeFiles.length <= 4
@@ -3221,35 +3644,60 @@ export function buildNashqadBeerState(
 
   const nextState: LandSubdivisionState = {
     ...base,
+    ...(previousState || {}),
     boundaryItems,
     boundaryFileName:
-      boundaryFiles.length > 0 ? boundaryFiles[0].fileName : 'xuduudaha.geojson lama helin',
+      boundaryFiles.length > 0
+        ? boundaryFiles[0].fileName
+        : previousState?.boundaryFileName &&
+            previousState.boundaryFileName !== 'Khariidad lama xidhin' &&
+            previousState.boundaryFileName !== 'xuduudaha.geojson lama helin'
+        ? previousState.boundaryFileName
+        : 'xuduudaha.geojson lama helin',
     selectedBoundaryIndex: boundaryItems.length > 0 ? 0 : -1,
-    sampleCustom: multiFileSampleCandidates.length > 0,
+    sampleCustom: multiFileSampleCandidates.length > 0 || Boolean(previousState?.sampleCustom),
     sampleCandidates: multiFileSampleCandidates,
-    selectedSampleIndex: multiFileSampleCandidates.length > 0 ? 0 : -1,
+    selectedSampleIndex:
+      multiFileSampleCandidates.length > 0
+        ? Math.max(0, Math.min(previousState?.selectedSampleIndex ?? 0, multiFileSampleCandidates.length - 1))
+        : -1,
     sampleFileName:
-      dedicatedSampleBlockFile?.fileName || base.sampleFileName,
-    specialAreaItems,
+      dedicatedSampleBlockFile?.fileName || previousState?.sampleFileName || base.sampleFileName,
+    specialAreaItems: mergedSpecialAreaItems,
     specialAreaFileName:
       specialAreaFiles.length > 0
-        ? specialAreaFiles.map((f) => f.fileName).join(', ')
-        : base.specialAreaFileName,
-    wadiItems,
-    wadiFileName: wadisFiles.map((f) => f.fileName).join(', '),
-    roadItems,
-    roadFileName: roadsFiles.map((f) => f.fileName).join(', '),
-    extraOverlayLayers,
+        ? [previousState?.specialAreaFileName, ...specialAreaFiles.map((f) => f.fileName)]
+            .filter((s) => s && !s.startsWith('GeoJSON polygon'))
+            .join(', ')
+        : previousState?.specialAreaFileName || base.specialAreaFileName,
+    wadiItems: mergedWadiItems,
+    wadiFileName:
+      wadisFiles.length > 0
+        ? [previousState?.wadiFileName, ...wadisFiles.map((f) => f.fileName)]
+            .filter(Boolean)
+            .join(', ')
+        : previousState?.wadiFileName || '',
+    roadItems: mergedRoadItems,
+    roadFileName:
+      roadsFiles.length > 0
+        ? [previousState?.roadFileName, ...roadsFiles.map((f) => f.fileName)]
+            .filter(Boolean)
+            .join(', ')
+        : previousState?.roadFileName || '',
+    extraOverlayLayers: mergedExtraOverlayLayers,
     params: {
       ...(previousState?.params || DEFAULT_SUBDIVISION_PARAMS),
       pw: sideEst,
       pd: Math.max(10, Math.round(standardPlotAreaSqM / sideEst)),
     },
     prebuiltSubdivision: {
-      sourceFileName: sourceLabel,
+      sourceFileName:
+        prevPrebuilt?.sourceFileName && prevPrebuilt.sourceFileName !== sourceLabel
+          ? `${prevPrebuilt.sourceFileName} + ${sourceLabel}`
+          : sourceLabel,
       detectedCrs: `EPSG:${epsg}`,
-      boundaryRingLonLat: boundaryFiles.length > 0 ? boundaryRingLonLat : null,
-      wadiLinesLonLat: wadiLinesLonLat.length > 0 ? wadiLinesLonLat : undefined,
+      boundaryRingLonLat: hasExplicitBoundaryRing ? boundaryRingLonLat : null,
+      wadiLinesLonLat: mergedWadiLinesLonLat.length > 0 ? mergedWadiLinesLonLat : undefined,
       blocks: prebuiltBlocks,
       plots: prebuiltPlots,
       validationWarnings: missingFileMessages,

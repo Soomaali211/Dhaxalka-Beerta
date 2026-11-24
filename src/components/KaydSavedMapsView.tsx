@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Cloud,
   Copy,
+  Download,
   Edit3,
   Eye,
   FileText,
@@ -16,9 +17,10 @@ import {
   X,
 } from 'lucide-react';
 import { CaseLifecycleStatus, SavedInheritanceCase } from '../types/inheritance';
-import { SubdivisionComputationResult } from '../types/landSubdivision';
+import { LandSubdivisionState, SubdivisionComputationResult } from '../types/landSubdivision';
 import { PrintLayoutDocument } from '../types/printLayout';
 import { CASE_STATUS_METADATA, doesCaseHoldImportantData } from '../utils/caseManagementEngine';
+import { exportAndDownloadProjectGis, StorageExportFormat } from '../utils/gisProjectExporter';
 import { generateProjectThumbnailSvg, svgToDataUrl } from '../utils/mapThumbnailGenerator';
 import { getLayoutsForProject } from '../utils/printLayoutStorage';
 import { computeSavedCaseUnifiedMetrics, computeUnifiedFarmMetrics } from '../utils/unifiedMetrics';
@@ -29,6 +31,7 @@ export type KaydSortMode = 'newest' | 'oldest' | 'name_asc' | 'plots_desc';
 interface KaydSavedMapsViewProps {
   savedCases: SavedInheritanceCase[];
   activeCaseId: string;
+  liveSubdivisionState?: LandSubdivisionState;
   liveSubdivisionResult: SubdivisionComputationResult | null;
   allPrintLayouts: PrintLayoutDocument[];
   onOpenProjectOnMap: (projectId: string) => void;
@@ -44,11 +47,13 @@ interface KaydSavedMapsViewProps {
   onRenameLayout: (layoutId: string, newName: string) => void;
   onDeleteLayout: (layoutId: string) => void;
   onOpenBackupRestore: () => void;
+  onNotify?: (title: string, message: string) => void;
 }
 
 export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
   savedCases,
   activeCaseId,
+  liveSubdivisionState,
   liveSubdivisionResult,
   allPrintLayouts,
   onOpenProjectOnMap,
@@ -61,6 +66,7 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
   onRenameLayout,
   onDeleteLayout,
   onOpenBackupRestore,
+  onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<KaydFilterMode>('all');
@@ -76,6 +82,12 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [renamingLayoutId, setRenamingLayoutId] = useState<string | null>(null);
   const [renamingLayoutName, setRenamingLayoutName] = useState('');
+
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [exportProjectId, setExportProjectId] = useState<string>(activeCaseId);
+  const [isExportingFormat, setIsExportingFormat] = useState<StorageExportFormat | null>(null);
+  const [exportErrorMessage, setExportErrorMessage] = useState<string | null>(null);
+  const [exportSuccessMessage, setExportSuccessMessage] = useState<string | null>(null);
 
   const liveMetrics = useMemo(
     () =>
@@ -151,6 +163,54 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
     ? enrichedProjects.find((x) => x.record.id === deleteConfirmId) || null
     : null;
 
+  const openExportModal = () => {
+    const activeHasMap = savedCases.find((c) => c.id === activeCaseId && c.hasMapGeometry);
+    const firstWithMap = savedCases.find((c) => c.hasMapGeometry);
+    setExportProjectId(activeHasMap?.id || firstWithMap?.id || activeCaseId || savedCases[0]?.id || '');
+    setExportErrorMessage(null);
+    setExportSuccessMessage(null);
+    setIsExportModalOpen(true);
+  };
+
+  const selectedExportItem =
+    enrichedProjects.find((x) => x.record.id === exportProjectId) || enrichedProjects[0] || null;
+
+  const handleRunStorageExport = async (format: StorageExportFormat) => {
+    if (!selectedExportItem) {
+      setExportErrorMessage('Mashruuc la dhoofiyo lama helin.');
+      return;
+    }
+    setExportErrorMessage(null);
+    setExportSuccessMessage(null);
+    setIsExportingFormat(format);
+    try {
+      const res = await exportAndDownloadProjectGis({
+        savedCase: selectedExportItem.record,
+        activeCaseId,
+        liveSubdivisionState,
+        liveSubdivisionResult,
+        format,
+      });
+      if (!res.ok) {
+        const msg = 'errorMessage' in res ? res.errorMessage : 'Dhoofinta way fashilantay.';
+        setExportErrorMessage(msg);
+        onNotify?.('Khalad Dhoofin GIS', msg);
+        return;
+      }
+      const warnSuffix =
+        res.warnings.length > 0 ? ` (${res.warnings[0]})` : '';
+      const msg = `${res.filename} · ${res.layerNames.length} lakab · ${res.featureCount} shay waa la dhoofiyey${warnSuffix}.`;
+      setExportSuccessMessage(msg);
+      onNotify?.(`Export ${format.toUpperCase()}`, msg);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Khalad lama filaan ah ayaa dhacay.';
+      setExportErrorMessage(msg);
+      onNotify?.('Khalad Dhoofin GIS', msg);
+    } finally {
+      setIsExportingFormat(null);
+    }
+  };
+
   return (
     <div className="min-h-[calc(100dvh-7.5rem)] bg-[#060d18] text-[#e8eef7] p-3 sm:p-5 pb-24 space-y-4">
       {/* Top Library Header */}
@@ -165,6 +225,16 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="kayd-export-btn"
+            onClick={openExportModal}
+            className="min-h-[42px] px-3.5 rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/60 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[#22c55e]" />
+            <span>Export</span>
+          </button>
+
           <button
             type="button"
             onClick={onOpenBackupRestore}
@@ -779,6 +849,116 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
               >
                 Haa, Tirtir Hadda
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Storage GIS Export Modal (Strictly 4 formats: GeoJSON, KML, Shapefile, KMZ) */}
+      {isExportModalOpen && (
+        <div
+          data-testid="kayd-export-modal"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setIsExportModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#0a1220] border border-[#223250] p-5 space-y-4 text-[#e8eef7]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-base font-extrabold">Export GIS Data</h3>
+                <p className="text-[11px] text-[#a9b8d0]">
+                  Dooro mashruuca iyo qaabka vector-ka ee aad dhoofinayso
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsExportModalOpen(false)}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#a9b8d0] hover:text-white cursor-pointer"
+                aria-label="Xir"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 text-xs">
+              <label className="block font-bold text-[#a9b8d0]">Mashruuca (Project)</label>
+              <select
+                value={selectedExportItem?.record.id || ''}
+                onChange={(e) => {
+                  setExportProjectId(e.target.value);
+                  setExportErrorMessage(null);
+                  setExportSuccessMessage(null);
+                }}
+                className="w-full min-h-[42px] rounded-xl bg-[#060d18] border border-[#223250] px-3 text-xs font-semibold text-[#e8eef7]"
+              >
+                {enrichedProjects.map((item) => (
+                  <option key={item.record.id} value={item.record.id}>
+                    {item.record.caseName} ({item.record.referenceNumber}) · {item.metrics.blocksCount} Blk /{' '}
+                    {item.metrics.fullPlotsCount} Plots
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {exportErrorMessage && (
+              <div className="rounded-xl bg-rose-500/15 border border-rose-500/40 px-3 py-2.5 text-xs text-rose-200 font-semibold">
+                {exportErrorMessage}
+              </div>
+            )}
+
+            {exportSuccessMessage && (
+              <div className="rounded-xl bg-[#22c55e]/15 border border-[#22c55e]/40 px-3 py-2.5 text-xs text-[#22c55e] font-semibold">
+                {exportSuccessMessage}
+              </div>
+            )}
+
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    id: 'geojson',
+                    title: 'GeoJSON',
+                    desc: 'Dhammaan lakabyada vector-ka WGS84 (.geojson)',
+                  },
+                  {
+                    id: 'kml',
+                    title: 'KML',
+                    desc: 'Faylka Google Earth oo leh Folders & Attributes (.kml)',
+                  },
+                  {
+                    id: 'shapefile',
+                    title: 'Shapefile',
+                    desc: 'Xirmada ESRI (.shp, .shx, .dbf, .prj, .cpg — .zip)',
+                  },
+                  {
+                    id: 'kmz',
+                    title: 'KMZ',
+                    desc: 'KML la cufay oo Google Earth / GIS ku furma (.kmz)',
+                  },
+                ] as { id: StorageExportFormat; title: string; desc: string }[]
+              ).map((fmt) => (
+                <button
+                  key={fmt.id}
+                  type="button"
+                  data-testid={`kayd-export-format-${fmt.id}`}
+                  disabled={isExportingFormat !== null}
+                  onClick={() => void handleRunStorageExport(fmt.id)}
+                  className="w-full min-h-[54px] rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/70 px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-[#e8eef7]">{fmt.title}</div>
+                    <div className="text-[11px] text-[#a9b8d0] truncate">{fmt.desc}</div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-[11px] font-extrabold text-[#22c55e]">
+                      {isExportingFormat === fmt.id ? 'Diyaarin...' : fmt.title}
+                    </span>
+                    <Download className="w-4 h-4 text-[#22c55e]" />
+                  </div>
+                </button>
+              ))}
             </div>
           </div>
         </div>
