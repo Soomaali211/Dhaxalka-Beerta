@@ -116,6 +116,55 @@ export interface MapFrameBoundaryClippingConfig {
   roads: boolean;
 }
 
+export type GisAnalysisSourceLayer =
+  | 'wadis'
+  | 'roads'
+  | 'boundary'
+  | 'blocks'
+  | 'plots'
+  | 'special_plots'
+  | 'extra_layers';
+
+export type GisAnalysisTargetLayer =
+  | 'plots'
+  | 'valid_half_plots'
+  | 'all_plots_and_halves'
+  | 'blocks'
+  | 'extra_layers';
+
+export type GisBufferPredicate = 'intersects' | 'within' | 'outside';
+export type GisDistanceFilterMode = 'all' | 'within_max' | 'beyond_min';
+
+export interface MapFrameGisAnalysisOverlay {
+  enabled: boolean;
+  kind: 'buffer' | 'distance' | 'selection' | 'thematic';
+  title: string;
+  sourceLayer: GisAnalysisSourceLayer;
+  sourceExtraLayerId?: string;
+  targetLayer: GisAnalysisTargetLayer;
+  targetExtraLayerId?: string;
+  radiusM?: number;
+  bufferPredicate?: GisBufferPredicate;
+  distanceFilterMode?: GisDistanceFilterMode;
+  distanceThresholdM?: number;
+  selectionBlockId?: string;
+  selectionTier?: string;
+  selectionKind?: 'all' | 'full' | 'valid_half' | 'other_half';
+  selectionMinAreaM2?: number;
+  selectionMaxAreaM2?: number;
+  thematicField?: 'tier' | 'area' | 'wadi_dist';
+  zoneFillColor?: string;
+  zoneStrokeColor?: string;
+  highlightFillColor?: string;
+  highlightStrokeColor?: string;
+  showDistanceLines?: boolean;
+  showDistanceLabels?: boolean;
+  showCountBadge?: boolean;
+  matchedCount?: number;
+  matchedAreaSqM?: number;
+  summaryLine?: string;
+}
+
 export interface MapFrameElement extends LayoutElementBase {
   type: 'map';
   projectId: string;
@@ -130,6 +179,8 @@ export interface MapFrameElement extends LayoutElementBase {
   showMapGrid: boolean;
   /** Independent per-frame Farm Boundary clipping controls */
   boundaryClipping?: MapFrameBoundaryClippingConfig;
+  /** Live spatial GIS analysis overlay rendered on the map frame (Buffer, Distance, Selection, Thematic) */
+  gisAnalysisOverlay?: MapFrameGisAnalysisOverlay | null;
 }
 
 export type LegendSymbolType = 'polygon' | 'line' | 'point' | 'hatch';

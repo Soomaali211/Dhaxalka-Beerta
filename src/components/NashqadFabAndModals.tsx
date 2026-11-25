@@ -302,8 +302,9 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [activeModal, setActiveModal] = useState<
-    'none' | 'samee_nashqad' | 'soo_geli_nashqad' | 'import_layer' | 'manual_drawing'
+    'none' | 'samee_nashqad' | 'soo_geli_nashqad' | 'gis_layer_studio'
   >('none');
+  const [layerStudioTab, setLayerStudioTab] = useState<'import' | 'draw'>('import');
 
   // External open trigger (syncs top-left Import button with the exact same unified Import menu)
   const lastExternalNonceRef = useRef(0);
@@ -394,18 +395,14 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
     setActiveModal('soo_geli_nashqad');
   };
 
-  const handleOpenImportLayerModal = () => {
+  const handleOpenGisLayerStudioModal = (initialTab: 'import' | 'draw' = 'import') => {
     setIsMenuOpen(false);
     setImportLayerError(null);
     setImportLayerNotes([]);
     setImportLayerName('');
-    setActiveModal('import_layer');
-  };
-
-  const handleOpenManualDrawingModal = () => {
-    setIsMenuOpen(false);
     setManualLayerName('');
-    setActiveModal('manual_drawing');
+    setLayerStudioTab(initialTab);
+    setActiveModal('gis_layer_studio');
   };
 
   const handleUploadGisLayerFiles = async (files: File[]) => {
@@ -873,44 +870,23 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
                 </span>
               </button>
 
-              {/* OPTION 3: Import Layer (Point / Line / Polygon) */}
+              {/* OPTION 3: Unified Import Layer & Manual Drawing */}
               <button
                 type="button"
                 role="menuitem"
-                data-testid="import-layer-menu-item"
-                onClick={handleOpenImportLayerModal}
-                className="w-full min-h-[56px] px-3.5 py-2 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#A855F7]/70 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                data-testid="import-layer-and-draw-menu-item"
+                onClick={() => handleOpenGisLayerStudioModal('import')}
+                className="w-full min-h-[60px] px-3.5 py-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#A855F7]/70 flex items-center gap-3 text-left transition-colors cursor-pointer"
               >
-                <span className="w-9 h-9 rounded-xl bg-[#A855F7]/15 border border-[#A855F7]/35 text-[#C084FC] flex items-center justify-center shrink-0">
-                  <Layers className="w-4 h-4" />
+                <span className="w-10 h-10 rounded-xl bg-[#A855F7]/15 border border-[#A855F7]/35 text-[#C084FC] flex items-center justify-center shrink-0">
+                  <Layers className="w-5 h-5" />
                 </span>
                 <span className="min-w-0">
                   <span className="block text-xs font-extrabold text-[#e8eef7]">
-                    Import Layer
+                    Import Layer &amp; Manual Draw
                   </span>
                   <span className="block text-[10.5px] text-[#a9b8d0] leading-snug mt-0.5">
-                    Soo geli GIS Layer (Point, Line, Polygon)
-                  </span>
-                </span>
-              </button>
-
-              {/* OPTION 4: Manual Drawing (Point / Line / Polygon Drawing) */}
-              <button
-                type="button"
-                role="menuitem"
-                data-testid="manual-drawing-menu-item"
-                onClick={handleOpenManualDrawingModal}
-                className="w-full min-h-[56px] px-3.5 py-2 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#F59E0B]/70 flex items-center gap-3 text-left transition-colors cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[#FBBF24] flex items-center justify-center shrink-0">
-                  <PenTool className="w-4 h-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-extrabold text-[#e8eef7]">
-                    Manual Drawing
-                  </span>
-                  <span className="block text-[10.5px] text-[#a9b8d0] leading-snug mt-0.5">
-                    Ku sawir khariidadda: Point, Line &amp; Polygon Drawing
+                    Soo geli GIS Layer ama ku sawir khariidadda (Point, Line, Polygon)
                   </span>
                 </span>
               </button>
@@ -1394,10 +1370,11 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
       )}
 
       {/* ========================================================================== */}
-      {/* MODAL 3: "Import Layer" — Point, Line & Polygon GIS Layer Upload           */}
+      {/* MODAL 3: Unified "Import Layer & Manual Draw" — Two Tabs Inside One Option */}
       {/* ========================================================================== */}
-      {activeModal === 'import_layer' && (
+      {activeModal === 'gis_layer_studio' && (
         <div
+          data-testid="gis-layer-studio-modal"
           className="fixed inset-0 z-[1100] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
           onClick={() => setActiveModal('none')}
         >
@@ -1412,10 +1389,10 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
                 </span>
                 <div className="min-w-0">
                   <h2 className="text-sm font-extrabold text-[#F8FAFC] truncate">
-                    Import Layer (GIS)
+                    Import Layer &amp; Manual Draw
                   </h2>
                   <p className="text-[11px] text-[#94A3B8] truncate">
-                    Point · Line · Polygon (GeoJSON, KML, KMZ, Shapefile)
+                    Soo geli GIS Layer ama si toos ah ugu sawir khariidadda
                   </p>
                 </div>
               </div>
@@ -1429,243 +1406,230 @@ export const NashqadFabAndModals: React.FC<NashqadFabAndModalsProps> = ({
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
-              <input
-                ref={singleGisLayerUploadRef}
-                type="file"
-                multiple
-                accept={ANDROID_SAFE_GIS_ACCEPT}
-                className="hidden"
-                onClick={(e) => {
-                  e.currentTarget.value = '';
-                }}
-                onChange={(e) => {
-                  const files = e.target.files ? Array.from(e.target.files) : [];
-                  e.target.value = '';
-                  void handleUploadGisLayerFiles(files);
-                }}
-              />
+            {/* Unified Internal Two-Option Switcher: Import Layer vs Manual Drawing */}
+            <div className="px-4 pt-3 pb-2 border-b border-[#1A2840] bg-[#09101D] shrink-0">
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-[#0F1B2D] border border-[#243449]">
+                <button
+                  type="button"
+                  data-testid="gis-layer-tab-import"
+                  onClick={() => setLayerStudioTab('import')}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    layerStudioTab === 'import'
+                      ? 'bg-[#A855F7] text-white shadow-sm'
+                      : 'text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Import Layer</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="gis-layer-tab-draw"
+                  onClick={() => setLayerStudioTab('draw')}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    layerStudioTab === 'draw'
+                      ? 'bg-[#F59E0B] text-[#060d18] shadow-sm'
+                      : 'text-[#94A3B8] hover:text-white'
+                  }`}
+                >
+                  <PenTool className="w-3.5 h-3.5" />
+                  <span>Manual Drawing</span>
+                </button>
+              </div>
+            </div>
 
-              <div>
-                <label className="block font-bold text-[#94A3B8] mb-1.5">
-                  Nooca Geometry-ga (Layer Type)
-                </label>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {(
-                    [
-                      { id: 'all', label: 'All' },
-                      { id: 'point', label: 'Point' },
-                      { id: 'line', label: 'Line' },
-                      { id: 'polygon', label: 'Polygon' },
-                    ] as const
-                  ).map((g) => (
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
+              {layerStudioTab === 'import' ? (
+                <>
+                  <input
+                    ref={singleGisLayerUploadRef}
+                    type="file"
+                    multiple
+                    accept={ANDROID_SAFE_GIS_ACCEPT}
+                    className="hidden"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={(e) => {
+                      const files = e.target.files ? Array.from(e.target.files) : [];
+                      e.target.value = '';
+                      void handleUploadGisLayerFiles(files);
+                    }}
+                  />
+
+                  <div>
+                    <label className="block font-bold text-[#94A3B8] mb-1.5">
+                      Nooca Geometry-ga (Layer Type)
+                    </label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          { id: 'all', label: 'All' },
+                          { id: 'point', label: 'Point' },
+                          { id: 'line', label: 'Line' },
+                          { id: 'polygon', label: 'Polygon' },
+                        ] as const
+                      ).map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => setImportLayerGeom(g.id)}
+                          className={`min-h-[38px] rounded-xl font-extrabold border transition-colors cursor-pointer ${
+                            importLayerGeom === g.id
+                              ? 'bg-[#A855F7]/20 border-[#A855F7] text-[#E9D5FF]'
+                              : 'bg-[#0F1B2D] border-[#243449] text-[#94A3B8] hover:text-white'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                    <div>
+                      <label className="block font-bold text-[#94A3B8] mb-1">
+                        Magaca Lakabka (Ikhtiyaari)
+                      </label>
+                      <input
+                        type="text"
+                        value={importLayerName}
+                        onChange={(e) => setImportLayerName(e.target.value)}
+                        placeholder="Tusaale: Ceelasha, Xadka Cusub..."
+                        className="w-full min-h-[38px] rounded-xl bg-[#0F1B2D] border border-[#243449] px-3 text-xs text-white focus:border-[#A855F7] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-[#94A3B8] mb-1">Midab</label>
+                      <input
+                        type="color"
+                        value={importLayerColor}
+                        onChange={(e) => setImportLayerColor(e.target.value)}
+                        className="h-[38px] w-12 rounded-xl bg-[#0F1B2D] border border-[#243449] p-1 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isReadingFiles}
+                    onClick={() => singleGisLayerUploadRef.current?.click()}
+                    className="w-full min-h-[64px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border-2 border-dashed border-[#A855F7]/65 px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-10 h-10 rounded-xl bg-[#A855F7]/15 border border-[#A855F7]/35 text-[#C084FC] flex items-center justify-center shrink-0">
+                        <Upload className="w-5 h-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-extrabold text-[#F8FAFC]">
+                          {isReadingFiles
+                            ? 'Waa la akhrinayaa faylka...'
+                            : 'Dooro Faylka GIS Layer-ka'}
+                        </div>
+                        <div className="text-[11px] text-[#94A3B8] truncate">
+                          GeoJSON, KML, KMZ, Shapefile (.shp/.zip) — toos mashruucan
+                        </div>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-[#A855F7]/20 text-[#E9D5FF] font-extrabold shrink-0">
+                      Upload
+                    </span>
+                  </button>
+
+                  {importLayerNotes.length > 0 && (
+                    <div className="rounded-xl bg-sky-950/45 border border-sky-500/40 px-3 py-2 space-y-1 text-[11px] text-sky-200">
+                      {importLayerNotes.map((w, i) => (
+                        <div key={i}>{w}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {importLayerError && (
+                    <div className="rounded-xl bg-rose-950/50 border border-rose-500/45 px-3.5 py-2.5 text-xs font-medium text-rose-200">
+                      {importLayerError}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
+                    <div>
+                      <label className="block font-bold text-[#94A3B8] mb-1">
+                        Magaca Lakabka Cusub (Ikhtiyaari)
+                      </label>
+                      <input
+                        type="text"
+                        value={manualLayerName}
+                        onChange={(e) => setManualLayerName(e.target.value)}
+                        placeholder="Tusaale: Ceel Cusub, Jid Gaar ah, Aag..."
+                        className="w-full min-h-[38px] rounded-xl bg-[#0F1B2D] border border-[#243449] px-3 text-xs text-white focus:border-[#F59E0B] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-[#94A3B8] mb-1">Midab</label>
+                      <input
+                        type="color"
+                        value={manualLayerColor}
+                        onChange={(e) => setManualLayerColor(e.target.value)}
+                        className="h-[38px] w-12 rounded-xl bg-[#0F1B2D] border border-[#243449] p-1 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-1">
                     <button
-                      key={g.id}
                       type="button"
-                      onClick={() => setImportLayerGeom(g.id)}
-                      className={`min-h-[38px] rounded-xl font-extrabold border transition-colors cursor-pointer ${
-                        importLayerGeom === g.id
-                          ? 'bg-[#A855F7]/20 border-[#A855F7] text-[#E9D5FF]'
-                          : 'bg-[#0F1B2D] border-[#243449] text-[#94A3B8] hover:text-white'
-                      }`}
+                      data-testid="manual-draw-point-btn"
+                      onClick={() => handleSelectManualLayerDraw('point')}
+                      className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#F59E0B] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
                     >
-                      {g.label}
+                      <span className="w-9 h-9 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[#FBBF24] flex items-center justify-center shrink-0">
+                        <MapPin className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <div className="font-extrabold text-[#F8FAFC]">Point Drawing</div>
+                        <div className="text-[11px] text-[#94A3B8]">
+                          Ku calaamadee hal dhibic ama dhibco khariidadda dushiisa
+                        </div>
+                      </div>
                     </button>
-                  ))}
-                </div>
-              </div>
 
-              <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
-                <div>
-                  <label className="block font-bold text-[#94A3B8] mb-1">
-                    Magaca Lakabka (Ikhtiyaari)
-                  </label>
-                  <input
-                    type="text"
-                    value={importLayerName}
-                    onChange={(e) => setImportLayerName(e.target.value)}
-                    placeholder="Tusaale: Ceelasha, Xadka Cusub..."
-                    className="w-full min-h-[38px] rounded-xl bg-[#0F1B2D] border border-[#243449] px-3 text-xs text-white focus:border-[#A855F7] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[#94A3B8] mb-1">Midab</label>
-                  <input
-                    type="color"
-                    value={importLayerColor}
-                    onChange={(e) => setImportLayerColor(e.target.value)}
-                    className="h-[38px] w-12 rounded-xl bg-[#0F1B2D] border border-[#243449] p-1 cursor-pointer"
-                  />
-                </div>
-              </div>
+                    <button
+                      type="button"
+                      data-testid="manual-draw-line-btn"
+                      onClick={() => handleSelectManualLayerDraw('line')}
+                      className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#38BDF8] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="w-9 h-9 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[#38BDF8] flex items-center justify-center shrink-0">
+                        <Navigation className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <div className="font-extrabold text-[#F8FAFC]">Line Drawing</div>
+                        <div className="text-[11px] text-[#94A3B8]">
+                          Ku sawir xariiq waddo, kanaal ama xuduud toos ah
+                        </div>
+                      </div>
+                    </button>
 
-              <button
-                type="button"
-                disabled={isReadingFiles}
-                onClick={() => singleGisLayerUploadRef.current?.click()}
-                className="w-full min-h-[64px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border-2 border-dashed border-[#A855F7]/65 px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-10 h-10 rounded-xl bg-[#A855F7]/15 border border-[#A855F7]/35 text-[#C084FC] flex items-center justify-center shrink-0">
-                    <Upload className="w-5 h-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="font-extrabold text-[#F8FAFC]">
-                      {isReadingFiles
-                        ? 'Waa la akhrinayaa faylka...'
-                        : 'Dooro Faylka GIS Layer-ka'}
-                    </div>
-                    <div className="text-[11px] text-[#94A3B8] truncate">
-                      Waxaa toos loogu darayaa mashruuca hadda furan
-                    </div>
+                    <button
+                      type="button"
+                      data-testid="manual-draw-polygon-btn"
+                      onClick={() => handleSelectManualLayerDraw('polygon')}
+                      className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#22C55E] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <span className="w-9 h-9 rounded-lg bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#22C55E] flex items-center justify-center shrink-0">
+                        <Square className="w-4 h-4" />
+                      </span>
+                      <div>
+                        <div className="font-extrabold text-[#F8FAFC]">Polygon Drawing</div>
+                        <div className="text-[11px] text-[#94A3B8]">
+                          Ku sawir aag xidhan (Polygon) iyadoo bedkiisa la xisaabinayo
+                        </div>
+                      </div>
+                    </button>
                   </div>
-                </div>
-                <span className="px-2.5 py-1 rounded-lg bg-[#A855F7]/20 text-[#E9D5FF] font-extrabold shrink-0">
-                  Upload
-                </span>
-              </button>
-
-              {importLayerNotes.length > 0 && (
-                <div className="rounded-xl bg-sky-950/45 border border-sky-500/40 px-3 py-2 space-y-1 text-[11px] text-sky-200">
-                  {importLayerNotes.map((w, i) => (
-                    <div key={i}>{w}</div>
-                  ))}
-                </div>
+                </>
               )}
-
-              {importLayerError && (
-                <div className="rounded-xl bg-rose-950/50 border border-rose-500/45 px-3.5 py-2.5 text-xs font-medium text-rose-200">
-                  {importLayerError}
-                </div>
-              )}
-            </div>
-
-            <div className="px-4 py-3 border-t border-[#243449] flex justify-end shrink-0">
-              <button
-                type="button"
-                onClick={() => setActiveModal('none')}
-                className="min-h-[40px] px-4 rounded-xl bg-[#0F1B2D] border border-[#243449] hover:border-[#94A3B8] font-bold text-[#F8FAFC] cursor-pointer"
-              >
-                Xidh
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================== */}
-      {/* MODAL 4: "Manual Drawing" — Point, Line & Polygon Drawing on Map           */}
-      {/* ========================================================================== */}
-      {activeModal === 'manual_drawing' && (
-        <div
-          className="fixed inset-0 z-[1100] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
-          onClick={() => setActiveModal('none')}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl bg-[#0B1220] border border-[#243449] shadow-2xl text-[#F8FAFC] overflow-hidden max-h-[calc(100dvh-1.5rem)] flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 bg-[#0F1B2D] border-b border-[#243449] flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span className="w-9 h-9 rounded-xl bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[#FBBF24] flex items-center justify-center shrink-0">
-                  <PenTool className="w-4 h-4" />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-extrabold text-[#F8FAFC] truncate">
-                    Manual Drawing
-                  </h2>
-                  <p className="text-[11px] text-[#94A3B8] truncate">
-                    Ku sawir khariidadda: Point, Line ama Polygon Drawing
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveModal('none')}
-                aria-label="Xidh"
-                className="h-8 w-8 rounded-xl hover:bg-[#0B1220] text-[#94A3B8] hover:text-white flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
-              <div className="grid grid-cols-[1fr_auto] gap-2 items-end">
-                <div>
-                  <label className="block font-bold text-[#94A3B8] mb-1">
-                    Magaca Lakabka Cusub (Ikhtiyaari)
-                  </label>
-                  <input
-                    type="text"
-                    value={manualLayerName}
-                    onChange={(e) => setManualLayerName(e.target.value)}
-                    placeholder="Tusaale: Ceel Cusub, Jid Gaar ah, Aag..."
-                    className="w-full min-h-[38px] rounded-xl bg-[#0F1B2D] border border-[#243449] px-3 text-xs text-white focus:border-[#F59E0B] focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[#94A3B8] mb-1">Midab</label>
-                  <input
-                    type="color"
-                    value={manualLayerColor}
-                    onChange={(e) => setManualLayerColor(e.target.value)}
-                    className="h-[38px] w-12 rounded-xl bg-[#0F1B2D] border border-[#243449] p-1 cursor-pointer"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  data-testid="manual-draw-point-btn"
-                  onClick={() => handleSelectManualLayerDraw('point')}
-                  className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#F59E0B] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
-                >
-                  <span className="w-9 h-9 rounded-lg bg-[#F59E0B]/15 border border-[#F59E0B]/35 text-[#FBBF24] flex items-center justify-center shrink-0">
-                    <MapPin className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-[#F8FAFC]">Point Drawing</div>
-                    <div className="text-[11px] text-[#94A3B8]">
-                      Ku calaamadee hal dhibic ama dhibco khariidadda dushiisa
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="manual-draw-line-btn"
-                  onClick={() => handleSelectManualLayerDraw('line')}
-                  className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#38BDF8] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
-                >
-                  <span className="w-9 h-9 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[#38BDF8] flex items-center justify-center shrink-0">
-                    <Navigation className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-[#F8FAFC]">Line Drawing</div>
-                    <div className="text-[11px] text-[#94A3B8]">
-                      Ku sawir xariiq waddo, kanaal ama xuduud toos ah
-                    </div>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="manual-draw-polygon-btn"
-                  onClick={() => handleSelectManualLayerDraw('polygon')}
-                  className="w-full min-h-[56px] rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] hover:border-[#22C55E] px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors cursor-pointer"
-                >
-                  <span className="w-9 h-9 rounded-lg bg-[#22C55E]/15 border border-[#22C55E]/35 text-[#22C55E] flex items-center justify-center shrink-0">
-                    <Square className="w-4 h-4" />
-                  </span>
-                  <div>
-                    <div className="font-extrabold text-[#F8FAFC]">Polygon Drawing</div>
-                    <div className="text-[11px] text-[#94A3B8]">
-                      Ku sawir aag xidhan (Polygon) iyadoo bedkiisa la xisaabinayo
-                    </div>
-                  </div>
-                </button>
-              </div>
             </div>
 
             <div className="px-4 py-3 border-t border-[#243449] flex justify-end shrink-0">

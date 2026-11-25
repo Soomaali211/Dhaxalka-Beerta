@@ -33,6 +33,7 @@ import {
   resolveOfficialBoundaryContext,
 } from './boundaryDisplayClipper';
 import { hydrateCaseSubdivisionSnapshot } from './caseManagementEngine';
+import { computeMapOverlayAnalysisGeometry } from './gisAnalysisEngine';
 import { computeLandSubdivision } from './landSubdivisionEngine';
 import {
   buildMultiPagePdfBytes,
@@ -1317,6 +1318,72 @@ function renderMapFrameSvg(
     });
   }
 
+  // 3b. GIS Spatial Analysis Overlay (Buffer zones & Highlighted Target Features — drawn beneath vector IDs so labels stay crisp)
+  const activeAnalysisOverlay = frame.gisAnalysisOverlay?.enabled
+    ? frame.gisAnalysisOverlay
+    : null;
+  const analysisOverlayGeom = activeAnalysisOverlay
+    ? computeMapOverlayAnalysisGeometry(activeAnalysisOverlay, {
+        savedCase,
+        state,
+        result,
+      })
+    : null;
+
+  if (activeAnalysisOverlay && analysisOverlayGeom) {
+    if (analysisOverlayGeom.zonePolygonsUtm.length > 0) {
+      const zoneFill =
+        activeAnalysisOverlay.zoneFillColor ||
+        (activeAnalysisOverlay.kind === 'buffer' ? '#0EA5E9' : '#38BDF8');
+      parts.push(`<g data-layer="gis-analysis-zones" opacity="0.28">`);
+      analysisOverlayGeom.zonePolygonsUtm.forEach((ring) => {
+        if (ring.length < 3) return;
+        parts.push(
+          `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(zoneFill)}" stroke="none"/>`
+        );
+      });
+      parts.push(`</g>`);
+      const zoneStroke = activeAnalysisOverlay.zoneStrokeColor || '#0284C7';
+      if (analysisOverlayGeom.zonePolygonsUtm.length <= 24) {
+        parts.push(`<g data-layer="gis-analysis-zone-borders">`);
+        analysisOverlayGeom.zonePolygonsUtm.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="none" stroke="${escapeXml(zoneStroke)}" stroke-width="0.32" stroke-dasharray="1.2 0.7" stroke-opacity="0.85"/>`
+          );
+        });
+        parts.push(`</g>`);
+      }
+    }
+
+    if (analysisOverlayGeom.matchedFeatures.length > 0) {
+      const isThematic = activeAnalysisOverlay.kind === 'thematic';
+      const defaultFill =
+        activeAnalysisOverlay.highlightFillColor ||
+        (activeAnalysisOverlay.kind === 'buffer' ? '#EF4444' : '#F59E0B');
+      const defaultStroke =
+        activeAnalysisOverlay.highlightStrokeColor ||
+        (activeAnalysisOverlay.kind === 'buffer' ? '#991B1B' : '#B45309');
+      parts.push(`<g data-layer="gis-analysis-highlights">`);
+      analysisOverlayGeom.matchedFeatures.forEach((feat) => {
+        const fFill = feat.fillColorHex || defaultFill;
+        const fStroke = feat.strokeColorHex || defaultStroke;
+        feat.ringsUtm.forEach((ring) => {
+          if (ring.length >= 3) {
+            parts.push(
+              `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="${escapeXml(fFill)}" fill-opacity="${isThematic ? '0.72' : '0.52'}" stroke="${escapeXml(fStroke)}" stroke-width="${isThematic ? '0.32' : '0.48'}"/>`
+            );
+          } else if (ring.length >= 2) {
+            parts.push(
+              `<polyline points="${buildPolylinePoints(ring, toMm)}" fill="none" stroke="${escapeXml(fStroke)}" stroke-width="0.65"/>`
+            );
+          }
+        });
+      });
+      parts.push(`</g>`);
+    }
+  }
+
   // 4. Vector Map Labels (Block IDs, Plot IDs, Other Labels)
   const lbl = frame.labels;
   const anchor =
@@ -1430,7 +1497,65 @@ function renderMapFrameSvg(
     });
   }
 
-  parts.push(`</g></g>`);
+  // 4b. GIS Analysis Shortest-Distance Lines & Labels (drawn above map features & plot IDs)
+  if (
+    activeAnalysisOverlay &&
+    analysisOverlayGeom &&
+    activeAnalysisOverlay.showDistanceLines !== false &&
+    analysisOverlayGeom.distanceSegments.length > 0
+  ) {
+    const showLbls = activeAnalysisOverlay.showDistanceLabels !== false;
+    const lineCol = activeAnalysisOverlay.highlightStrokeColor || '#DC2626';
+    parts.push(`<g data-layer="gis-analysis-distance-lines">`);
+    analysisOverlayGeom.distanceSegments.slice(0, 50).forEach((seg, idx) => {
+      const [x1, y1] = toMm(seg.fromUtm);
+      const [x2, y2] = toMm(seg.toUtm);
+      const segMmLen = Math.hypot(x2 - x1, y2 - y1);
+      if (segMmLen < 0.2) return;
+      parts.push(
+        `<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" stroke="${escapeXml(lineCol)}" stroke-width="0.36" stroke-dasharray="0.9 0.55"/>` +
+          `<circle cx="${x1.toFixed(2)}" cy="${y1.toFixed(2)}" r="0.55" fill="${escapeXml(lineCol)}"/>` +
+          `<circle cx="${x2.toFixed(2)}" cy="${y2.toFixed(2)}" r="0.55" fill="#0284C7"/>`
+      );
+      if (showLbls && idx < 35 && segMmLen >= 2.2) {
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        parts.push(
+          `<text x="${mx.toFixed(2)}" y="${my.toFixed(2)}" text-anchor="middle" dominant-baseline="central" font-family="JetBrains Mono, monospace" font-size="1.85" font-weight="800" fill="#991B1B" stroke="#FFFFFF" stroke-width="0.4" paint-order="stroke">${seg.distM.toFixed(1)}m</text>`
+        );
+      }
+    });
+    parts.push(`</g>`);
+  }
+
+  parts.push(`</g>`);
+
+  // 4c. On-Map GIS Analysis Count & Summary Badge (kept unrotated inside clip path)
+  if (
+    activeAnalysisOverlay &&
+    analysisOverlayGeom &&
+    activeAnalysisOverlay.showCountBadge !== false
+  ) {
+    const badgeText = analysisOverlayGeom.summaryBadgeText;
+    const badgeW = Math.min(w - 5, Math.max(46, badgeText.length * 1.48 + 7));
+    const badgeH = 5.8;
+    const bx = x + 2.4;
+    const by = y + 2.4;
+    const accent =
+      activeAnalysisOverlay.kind === 'buffer'
+        ? '#38BDF8'
+        : activeAnalysisOverlay.kind === 'distance'
+        ? '#F59E0B'
+        : '#22C55E';
+    parts.push(
+      `<g data-layer="gis-analysis-badge">` +
+        `<rect x="${bx.toFixed(2)}" y="${by.toFixed(2)}" width="${badgeW.toFixed(2)}" height="${badgeH.toFixed(2)}" rx="1.4" fill="#0B1220" fill-opacity="0.92" stroke="${accent}" stroke-width="0.32"/>` +
+        `<text x="${(bx + 2.2).toFixed(2)}" y="${(by + badgeH / 2 + 0.1).toFixed(2)}" text-anchor="start" dominant-baseline="central" font-family="Plus Jakarta Sans, sans-serif" font-size="2.25" font-weight="800" fill="#F8FAFC">${escapeXml(badgeText)}</text>` +
+        `</g>`
+    );
+  }
+
+  parts.push(`</g>`);
 
   // Frame border
   if (borderW > 0 && borderCol !== 'transparent') {

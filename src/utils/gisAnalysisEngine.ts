@@ -17,6 +17,13 @@ import {
   polygonToPolylineDistanceUtm,
   polygonsIntersect2D,
 } from './demAndRoadTierEngine';
+import {
+  GisAnalysisSourceLayer,
+  GisAnalysisTargetLayer,
+  GisBufferPredicate,
+  GisDistanceFilterMode,
+  MapFrameGisAnalysisOverlay,
+} from '../types/printLayout';
 import { validateAndNormalizePolygonUtm } from './halfPlotGeometryEngine';
 import { getEffectivePlotTier, shoelaceArea } from './landSubdivisionEngine';
 import { classifyPrintLayoutPlotsAndHalves } from './printLayoutSvgEngine';
@@ -88,12 +95,22 @@ export interface GisAnalysisRunResult {
 }
 
 export interface GisAnalysisParameters {
-  bufferTarget?: 'wadis' | 'boundary' | 'roads' | 'extra_layers';
+  bufferTarget?: GisAnalysisSourceLayer;
+  bufferTargetLayer?: GisAnalysisTargetLayer;
+  bufferPredicate?: GisBufferPredicate;
+  bufferSourceExtraId?: string;
+  bufferTargetExtraId?: string;
   bufferRadiusM?: number;
   overlayOp?: 'intersect' | 'difference' | 'union' | 'spatial_join';
   overlayLayerB?: 'special_areas' | 'wadis' | 'extra_layers';
   distanceFromId?: string;
   distanceToId?: string;
+  distanceFromLayer?: GisAnalysisTargetLayer;
+  distanceToLayer?: GisAnalysisSourceLayer;
+  distanceFromExtraId?: string;
+  distanceToExtraId?: string;
+  distanceFilterMode?: GisDistanceFilterMode;
+  distanceThresholdM?: number;
   simplifyToleranceM?: number;
   selectionBlockId?: string;
   selectionTier?: 'all' | AssetQualityTier;
@@ -112,6 +129,41 @@ export interface GisAnalysisInputContext {
   savedCase: SavedInheritanceCase | null;
   state: LandSubdivisionState;
   result: SubdivisionComputationResult | null;
+}
+
+export interface GisMapOverlayMatchedFeature {
+  id: string;
+  block: string;
+  kindLabel: string;
+  ringsUtm: Point2D[][];
+  centerUtm: Point2D;
+  areaSqM: number;
+  minDistM: number;
+  nearestSourceName: string;
+  fillColorHex?: string;
+  strokeColorHex?: string;
+}
+
+export interface GisMapOverlayDistanceSegment {
+  featureId: string;
+  fromUtm: Point2D;
+  toUtm: Point2D;
+  distM: number;
+  sourceName: string;
+}
+
+export interface GisMapOverlayComputedGeometry {
+  kind: MapFrameGisAnalysisOverlay['kind'];
+  zonePolygonsUtm: Point2D[][];
+  matchedFeatures: GisMapOverlayMatchedFeature[];
+  distanceSegments: GisMapOverlayDistanceSegment[];
+  totalMatchedCount: number;
+  totalMatchedAreaSqM: number;
+  estimatedZoneAreaSqM: number;
+  summaryBadgeText: string;
+  minDistM: number | null;
+  avgDistM: number | null;
+  maxDistM: number | null;
 }
 
 function polygonPerimeterUtm(ring: Point2D[]): number {
@@ -292,7 +344,7 @@ function getProjectedRoadLinesUtm(
       lineUtm: state.autoTierSummary.detectedRoadLineLonLat.map((pt) => result.fwd(pt)),
     });
   }
-  // Extract centerlines from generated 15m corridors
+  // Extract centerlines from generated corridors
   (result.roads || []).forEach((rd) => {
     if (rd.ringUtm.length >= 4) {
       const p0: Point2D = [(rd.ringUtm[0][0] + rd.ringUtm[3][0]) / 2, (rd.ringUtm[0][1] + rd.ringUtm[3][1]) / 2];
@@ -301,6 +353,771 @@ function getProjectedRoadLinesUtm(
     }
   });
   return out;
+}
+
+export function formatGisSourceLayerLabel(layer: GisAnalysisSourceLayer): string {
+  switch (layer) {
+    case 'wadis':
+      return 'Dooxyada';
+    case 'roads':
+      return 'Waddooyinka';
+    case 'boundary':
+      return 'Xuduudka';
+    case 'blocks':
+      return 'Blocks';
+    case 'plots':
+      return 'Plots';
+    case 'special_plots':
+      return 'Aag Gaar ah';
+    case 'extra_layers':
+      return 'Lakab Dibadda';
+  }
+}
+
+export function formatGisTargetLayerLabel(layer: GisAnalysisTargetLayer): string {
+  switch (layer) {
+    case 'plots':
+      return 'Plots';
+    case 'valid_half_plots':
+      return 'Half Plots';
+    case 'all_plots_and_halves':
+      return 'Plots + Half';
+    case 'blocks':
+      return 'Blocks';
+    case 'extra_layers':
+      return 'Lakab Dibadda';
+  }
+}
+
+function buildCirclePolygonUtm(center: Point2D, radiusM: number, steps = 20): Point2D[] {
+  const r = Math.max(0.25, radiusM);
+  const ring: Point2D[] = [];
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    ring.push([center[0] + Math.cos(a) * r, center[1] + Math.sin(a) * r]);
+  }
+  return ring;
+}
+
+function buildSegmentCapsuleUtm(a: Point2D, b: Point2D, radiusM: number, arcSteps = 7): Point2D[] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len < 0.05) return buildCirclePolygonUtm(a, radiusM, 16);
+  const ux = dx / len;
+  const uy = dy / len;
+  const baseAngle = Math.atan2(uy, ux);
+  const ring: Point2D[] = [];
+  // Semicircle around b: -pi/2 to +pi/2 relative to u
+  for (let i = 0; i <= arcSteps; i++) {
+    const ang = baseAngle - Math.PI / 2 + (i / arcSteps) * Math.PI;
+    ring.push([b[0] + Math.cos(ang) * radiusM, b[1] + Math.sin(ang) * radiusM]);
+  }
+  // Semicircle around a: +pi/2 to +3pi/2 relative to u
+  for (let i = 0; i <= arcSteps; i++) {
+    const ang = baseAngle + Math.PI / 2 + (i / arcSteps) * Math.PI;
+    ring.push([a[0] + Math.cos(ang) * radiusM, a[1] + Math.sin(ang) * radiusM]);
+  }
+  return ring;
+}
+
+function buildPolylineBufferPolygonsUtm(lineUtm: Point2D[], radiusM: number): Point2D[][] {
+  if (lineUtm.length === 0) return [];
+  if (lineUtm.length === 1) return [buildCirclePolygonUtm(lineUtm[0], radiusM, 20)];
+  const polys: Point2D[][] = [];
+  for (let i = 0; i < lineUtm.length - 1; i++) {
+    polys.push(buildSegmentCapsuleUtm(lineUtm[i], lineUtm[i + 1], radiusM));
+  }
+  return polys;
+}
+
+interface ExtractedSourceGeometries {
+  polylines: { name: string; pts: Point2D[] }[];
+  polygons: { name: string; ring: Point2D[] }[];
+  points: { name: string; pt: Point2D }[];
+  totalLengthM: number;
+}
+
+function extractSourceGeometriesUtm(
+  layer: GisAnalysisSourceLayer,
+  ctx: GisAnalysisInputContext,
+  extraLayerId?: string
+): ExtractedSourceGeometries {
+  const { state, result } = ctx;
+  const out: ExtractedSourceGeometries = { polylines: [], polygons: [], points: [], totalLengthM: 0 };
+  if (!result) return out;
+
+  if (layer === 'wadis') {
+    const lines = getProjectedWadiLinesUtm(state, result);
+    lines.forEach((wl) => {
+      out.polylines.push({ name: wl.name, pts: wl.lineUtm });
+      for (let i = 0; i < wl.lineUtm.length - 1; i++) {
+        out.totalLengthM += Math.hypot(
+          wl.lineUtm[i + 1][0] - wl.lineUtm[i][0],
+          wl.lineUtm[i + 1][1] - wl.lineUtm[i][1]
+        );
+      }
+    });
+  } else if (layer === 'roads') {
+    (state.roadItems || []).forEach((rd, idx) => {
+      if (rd.type === 'Polygon' && rd.coords.length >= 3) {
+        out.polygons.push({ name: rd.name || `Waddo ${idx + 1}`, ring: rd.coords.map((pt) => result.fwd(pt)) });
+      } else if (rd.coords.length >= 2) {
+        const lineUtm = rd.coords.map((pt) => result.fwd(pt));
+        out.polylines.push({ name: rd.name || `Waddo ${idx + 1}`, pts: lineUtm });
+        for (let i = 0; i < lineUtm.length - 1; i++) {
+          out.totalLengthM += Math.hypot(lineUtm[i + 1][0] - lineUtm[i][0], lineUtm[i + 1][1] - lineUtm[i][1]);
+        }
+      }
+    });
+    (result.roads || []).forEach((rd) => {
+      if (rd.ringUtm.length >= 3) {
+        out.polygons.push({ name: rd.name, ring: rd.ringUtm });
+      }
+    });
+    if (state.autoTierSummary?.detectedRoadLineLonLat && state.autoTierSummary.detectedRoadLineLonLat.length >= 2) {
+      const lineUtm = state.autoTierSummary.detectedRoadLineLonLat.map((pt) => result.fwd(pt));
+      out.polylines.push({ name: 'Waddada Magaalada', pts: lineUtm });
+      for (let i = 0; i < lineUtm.length - 1; i++) {
+        out.totalLengthM += Math.hypot(lineUtm[i + 1][0] - lineUtm[i][0], lineUtm[i + 1][1] - lineUtm[i][1]);
+      }
+    }
+  } else if (layer === 'boundary') {
+    if (result.bring.length >= 3) {
+      const closed = [...result.bring, result.bring[0]];
+      out.polylines.push({ name: 'Xuduudka Beerta', pts: closed });
+      out.totalLengthM += polygonPerimeterUtm(result.bring);
+    }
+  } else if (layer === 'blocks') {
+    (result.blocks || [])
+      .filter((b) => b.id !== '__IMPORTED_PLOTS__' && b.rect.length >= 3)
+      .forEach((b) => out.polygons.push({ name: b.id, ring: b.rect }));
+  } else if (layer === 'plots') {
+    const classified = classifyPrintLayoutPlotsAndHalves(result, state);
+    classified.fullPlots.forEach((p) => {
+      const ring = getEffectivePlotUtmInfo(p, result).ringUtm;
+      if (ring.length >= 3) out.polygons.push({ name: p.id, ring });
+    });
+  } else if (layer === 'special_plots') {
+    (result.specialAreas || []).forEach((sa) => {
+      if (sa.ring.length >= 3) out.polygons.push({ name: sa.name, ring: sa.ring });
+    });
+    const classified = classifyPrintLayoutPlotsAndHalves(result, state);
+    classified.fullPlots.forEach((p) => {
+      const meta = state.plotMetadata?.[p.id];
+      const blockMeta = state.blockMetadata?.[p.block];
+      if (meta?.isExcludedFromDivision || blockMeta?.isExcludedFromDivision || p.specialAreaName) {
+        out.polygons.push({ name: p.specialAreaName || p.id, ring: p.rect });
+      }
+    });
+  } else if (layer === 'extra_layers') {
+    (state.extraOverlayLayers || [])
+      .filter((ex) => !extraLayerId || extraLayerId === 'all' || ex.id === extraLayerId)
+      .forEach((ex) => {
+        ex.pointsLonLat.forEach((pt, idx) => {
+          out.points.push({ name: pt.label || `${ex.name} #${idx + 1}`, pt: result.fwd(pt.coord) });
+        });
+        ex.linesLonLat.forEach((ln, idx) => {
+          const lineUtm = ln.coords.map((pt) => result.fwd(pt));
+          if (lineUtm.length >= 2) {
+            out.polylines.push({ name: ln.label || `${ex.name} #${idx + 1}`, pts: lineUtm });
+            for (let i = 0; i < lineUtm.length - 1; i++) {
+              out.totalLengthM += Math.hypot(lineUtm[i + 1][0] - lineUtm[i][0], lineUtm[i + 1][1] - lineUtm[i][1]);
+            }
+          }
+        });
+        ex.polygonsLonLat.forEach((poly, idx) => {
+          const ring = poly.ring.map((pt) => result.fwd(pt));
+          if (ring.length >= 3) {
+            out.polygons.push({ name: poly.label || `${ex.name} #${idx + 1}`, ring });
+          }
+        });
+      });
+  }
+
+  return out;
+}
+
+interface ExtractedTargetFeature {
+  id: string;
+  block: string;
+  kindLabel: string;
+  ringsUtm: Point2D[][];
+  centerUtm: Point2D;
+  areaSqM: number;
+  tier: AssetQualityTier;
+}
+
+function extractTargetFeaturesUtm(
+  layer: GisAnalysisTargetLayer,
+  ctx: GisAnalysisInputContext,
+  extraLayerId?: string
+): ExtractedTargetFeature[] {
+  const { state, result } = ctx;
+  const out: ExtractedTargetFeature[] = [];
+  if (!result) return out;
+  const classified = classifyPrintLayoutPlotsAndHalves(result, state);
+
+  if (layer === 'plots' || layer === 'all_plots_and_halves') {
+    classified.fullPlots.forEach((p) => {
+      const info = getEffectivePlotUtmInfo(p, result);
+      if (info.ringUtm.length < 3) return;
+      out.push({
+        id: p.id,
+        block: p.block,
+        kindLabel: 'Plot Buuxa',
+        ringsUtm: [info.ringUtm],
+        centerUtm: p.centerUtm,
+        areaSqM: info.areaSqM,
+        tier: getEffectivePlotTier({ id: p.id, block: p.block }, state.blockTiers, state.plotTierOverrides),
+      });
+    });
+  }
+
+  if (layer === 'valid_half_plots' || layer === 'all_plots_and_halves') {
+    classified.validHalfPlots.forEach((h) => {
+      if (h.rect.length < 3) return;
+      const blockId = getHalfPlotBlockId(h);
+      out.push({
+        id: h.label || h.id,
+        block: blockId,
+        kindLabel: 'Half Plot',
+        ringsUtm: [h.rect],
+        centerUtm: h.centerUtm,
+        areaSqM: getHalfPlotAreaSqM(h),
+        tier: getEffectivePlotTier({ id: h.plotId, block: blockId }, state.blockTiers, state.plotTierOverrides),
+      });
+    });
+  }
+
+  if (layer === 'blocks') {
+    (result.blocks || [])
+      .filter((b) => b.id !== '__IMPORTED_PLOTS__' && b.rect.length >= 3)
+      .forEach((b) => {
+        out.push({
+          id: b.id,
+          block: b.id,
+          kindLabel: 'Block',
+          ringsUtm: [b.rect],
+          centerUtm: b.centerUtm,
+          areaSqM: Math.abs(shoelaceArea(b.rect)),
+          tier: state.blockTiers?.[b.id] || 'tier_2_standard',
+        });
+      });
+  }
+
+  if (layer === 'extra_layers') {
+    (state.extraOverlayLayers || [])
+      .filter((ex) => !extraLayerId || extraLayerId === 'all' || ex.id === extraLayerId)
+      .forEach((ex) => {
+        ex.polygonsLonLat.forEach((poly, idx) => {
+          const ring = poly.ring.map((pt) => result.fwd(pt));
+          if (ring.length >= 3) {
+            out.push({
+              id: poly.label || `${ex.name} #${idx + 1}`,
+              block: ex.name,
+              kindLabel: 'Polygon Layer',
+              ringsUtm: [ring],
+              centerUtm: ringCentroidUtm(ring),
+              areaSqM: Math.abs(shoelaceArea(ring)),
+              tier: 'tier_2_standard',
+            });
+          }
+        });
+        ex.linesLonLat.forEach((ln, idx) => {
+          const lineUtm = ln.coords.map((pt) => result.fwd(pt));
+          if (lineUtm.length >= 2) {
+            const c = lineUtm[Math.floor(lineUtm.length / 2)];
+            out.push({
+              id: ln.label || `${ex.name} #${idx + 1}`,
+              block: ex.name,
+              kindLabel: 'Line Layer',
+              ringsUtm: [lineUtm],
+              centerUtm: c,
+              areaSqM: 0,
+              tier: 'tier_2_standard',
+            });
+          }
+        });
+        ex.pointsLonLat.forEach((pt, idx) => {
+          const c = result.fwd(pt.coord);
+          out.push({
+            id: pt.label || `${ex.name} #${idx + 1}`,
+            block: ex.name,
+            kindLabel: 'Point Layer',
+            ringsUtm: [buildCirclePolygonUtm(c, 3, 12)],
+            centerUtm: c,
+            areaSqM: 0,
+            tier: 'tier_2_standard',
+          });
+        });
+      });
+  }
+
+  return out;
+}
+
+function closestToPolylineFromFeature(
+  ring: Point2D[],
+  center: Point2D,
+  line: Point2D[]
+): { distM: number; maxVertexDistM: number; fromUtm: Point2D; toUtm: Point2D } {
+  const isPoly = ring.length >= 3;
+  if (isPoly) {
+    const edgeDist = polygonToPolylineDistanceUtm(ring, line);
+    let maxV = 0;
+    let bestFrom = center;
+    let bestTo = pointToPolylineDistanceUtm(center, line).closest;
+    let bestD = Infinity;
+
+    for (const v of ring) {
+      const r = pointToPolylineDistanceUtm(v, line);
+      if (r.dist > maxV) maxV = r.dist;
+      if (r.dist < bestD) {
+        bestD = r.dist;
+        bestFrom = v;
+        bestTo = r.closest;
+      }
+    }
+    if (edgeDist > 0.001) {
+      const closedRing = [...ring, ring[0]];
+      for (const lp of line) {
+        const r = pointToPolylineDistanceUtm(lp, closedRing);
+        if (r.dist < bestD) {
+          bestD = r.dist;
+          bestFrom = r.closest;
+          bestTo = lp;
+        }
+      }
+    } else {
+      bestD = 0;
+      bestFrom = center;
+      bestTo = pointToPolylineDistanceUtm(center, line).closest;
+    }
+    return { distM: edgeDist, maxVertexDistM: maxV, fromUtm: bestFrom, toUtm: bestTo };
+  }
+
+  let bestD = Infinity;
+  let maxV = 0;
+  let bestFrom = center;
+  let bestTo = line[0] || center;
+  for (const v of ring) {
+    const r = pointToPolylineDistanceUtm(v, line);
+    if (r.dist > maxV) maxV = r.dist;
+    if (r.dist < bestD) {
+      bestD = r.dist;
+      bestFrom = v;
+      bestTo = r.closest;
+    }
+  }
+  return { distM: bestD, maxVertexDistM: maxV, fromUtm: bestFrom, toUtm: bestTo };
+}
+
+function computeFeatureToSourceClosestUtm(
+  ringsUtm: Point2D[][],
+  centerUtm: Point2D,
+  sources: ExtractedSourceGeometries
+): {
+  minDistM: number;
+  maxVertexDistM: number;
+  fromUtm: Point2D;
+  toUtm: Point2D;
+  sourceName: string;
+} {
+  let minDistM = Infinity;
+  let worstVertexMinDist = 0;
+  let fromUtm: Point2D = centerUtm;
+  let toUtm: Point2D = centerUtm;
+  let sourceName = '—';
+
+  const ring = ringsUtm[0] || [centerUtm];
+  const isPoly = ring.length >= 3;
+
+  // 1. Source Polylines
+  for (const pl of sources.polylines) {
+    const r = closestToPolylineFromFeature(ring, centerUtm, pl.pts);
+    if (r.distM < minDistM) {
+      minDistM = r.distM;
+      fromUtm = r.fromUtm;
+      toUtm = r.toUtm;
+      sourceName = pl.name;
+    }
+    if (r.maxVertexDistM > worstVertexMinDist) {
+      worstVertexMinDist = r.maxVertexDistM;
+    }
+  }
+
+  // 2. Source Polygons
+  for (const poly of sources.polygons) {
+    if (poly.ring.length < 3) continue;
+    const closedPoly = [...poly.ring, poly.ring[0]];
+    const insideCenter = pointInPolygon2D(centerUtm, poly.ring);
+    const overlaps =
+      insideCenter ||
+      (isPoly && polygonsIntersect2D(ring, poly.ring)) ||
+      ring.some((v) => pointInPolygon2D(v, poly.ring));
+
+    if (overlaps) {
+      const c = pointToPolylineDistanceUtm(centerUtm, closedPoly).closest;
+      if (0 < minDistM) {
+        minDistM = 0;
+        fromUtm = centerUtm;
+        toUtm = insideCenter ? centerUtm : c;
+        sourceName = poly.name;
+      }
+      const allInside = ring.every((v) => pointInPolygon2D(v, poly.ring));
+      if (!allInside) {
+        let localMax = 0;
+        for (const v of ring) {
+          if (!pointInPolygon2D(v, poly.ring)) {
+            const d = pointToPolylineDistanceUtm(v, closedPoly).dist;
+            if (d > localMax) localMax = d;
+          }
+        }
+        if (localMax > worstVertexMinDist) worstVertexMinDist = localMax;
+      }
+    } else {
+      const r = closestToPolylineFromFeature(ring, centerUtm, closedPoly);
+      if (r.distM < minDistM) {
+        minDistM = r.distM;
+        fromUtm = r.fromUtm;
+        toUtm = r.toUtm;
+        sourceName = poly.name;
+      }
+      if (r.maxVertexDistM > worstVertexMinDist) {
+        worstVertexMinDist = r.maxVertexDistM;
+      }
+    }
+  }
+
+  // 3. Source Points
+  for (const sp of sources.points) {
+    const inside = isPoly && pointInPolygon2D(sp.pt, ring);
+    if (inside) {
+      if (0 < minDistM) {
+        minDistM = 0;
+        fromUtm = centerUtm;
+        toUtm = sp.pt;
+        sourceName = sp.name;
+      }
+    } else if (isPoly) {
+      const r = pointToPolylineDistanceUtm(sp.pt, [...ring, ring[0]]);
+      if (r.dist < minDistM) {
+        minDistM = r.dist;
+        fromUtm = r.closest;
+        toUtm = sp.pt;
+        sourceName = sp.name;
+      }
+    } else {
+      for (const v of ring) {
+        const d = Math.hypot(v[0] - sp.pt[0], v[1] - sp.pt[1]);
+        if (d < minDistM) {
+          minDistM = d;
+          fromUtm = v;
+          toUtm = sp.pt;
+          sourceName = sp.name;
+        }
+      }
+    }
+    for (const v of ring) {
+      const d = Math.hypot(v[0] - sp.pt[0], v[1] - sp.pt[1]);
+      if (d > worstVertexMinDist) worstVertexMinDist = d;
+    }
+  }
+
+  return {
+    minDistM,
+    maxVertexDistM: ring.length > 0 ? worstVertexMinDist : minDistM,
+    fromUtm,
+    toUtm,
+    sourceName,
+  };
+}
+
+export function computeMapOverlayAnalysisGeometry(
+  overlay: MapFrameGisAnalysisOverlay,
+  ctx: GisAnalysisInputContext
+): GisMapOverlayComputedGeometry {
+  const { state, result } = ctx;
+  if (!result || !overlay.enabled) {
+    return {
+      kind: overlay.kind,
+      zonePolygonsUtm: [],
+      matchedFeatures: [],
+      distanceSegments: [],
+      totalMatchedCount: 0,
+      totalMatchedAreaSqM: 0,
+      estimatedZoneAreaSqM: 0,
+      summaryBadgeText: overlay.title || 'GIS Analysis',
+      minDistM: null,
+      avgDistM: null,
+      maxDistM: null,
+    };
+  }
+
+  if (overlay.kind === 'thematic') {
+    const field = overlay.thematicField || 'tier';
+    const fullPlots = classifyPrintLayoutPlotsAndHalves(result, state).fullPlots;
+    const wadiLines = getProjectedWadiLinesUtm(state, result);
+    const areas = fullPlots.map((p) => getEffectivePlotUtmInfo(p, result).areaSqM);
+    const minA = areas.length ? Math.min(...areas) : 0;
+    const maxA = areas.length ? Math.max(...areas) : 500;
+    const stepA = Math.max(1, (maxA - minA) / 3);
+
+    const matched: GisMapOverlayMatchedFeature[] = fullPlots.map((p) => {
+      const info = getEffectivePlotUtmInfo(p, result);
+      let fill = '#22C55E';
+      if (field === 'area') {
+        fill = info.areaSqM <= minA + stepA ? '#93C5FD' : info.areaSqM <= minA + 2 * stepA ? '#3B82F6' : '#1E3A8A';
+      } else if (field === 'wadi_dist') {
+        let d = Infinity;
+        wadiLines.forEach((wl) => {
+          const dd = polygonToPolylineDistanceUtm(p.rect, wl.lineUtm);
+          if (dd < d) d = dd;
+        });
+        fill = d <= 90 ? '#EF4444' : d <= 200 ? '#F59E0B' : '#22C55E';
+      } else {
+        const t = getEffectivePlotTier({ id: p.id, block: p.block }, state.blockTiers, state.plotTierOverrides);
+        fill = t === 'tier_1_prime' ? '#22C55E' : t === 'tier_2_standard' ? '#F59E0B' : '#EF4444';
+      }
+      return {
+        id: p.id,
+        block: p.block,
+        kindLabel: 'Plot Buuxa',
+        ringsUtm: [info.ringUtm],
+        centerUtm: p.centerUtm,
+        areaSqM: info.areaSqM,
+        minDistM: 0,
+        nearestSourceName: field,
+        fillColorHex: fill,
+        strokeColorHex: '#1E293B',
+      };
+    });
+    const totalArea = matched.reduce((s, m) => s + m.areaSqM, 0);
+    return {
+      kind: 'thematic',
+      zonePolygonsUtm: [],
+      matchedFeatures: matched,
+      distanceSegments: [],
+      totalMatchedCount: matched.length,
+      totalMatchedAreaSqM: totalArea,
+      estimatedZoneAreaSqM: 0,
+      summaryBadgeText: `Thematic (${field.toUpperCase()}): ${matched.length} Plots`,
+      minDistM: null,
+      avgDistM: null,
+      maxDistM: null,
+    };
+  }
+
+  if (overlay.kind === 'selection') {
+    const selBlock = overlay.selectionBlockId || 'all';
+    const selTier = overlay.selectionTier || 'all';
+    const selKind = overlay.selectionKind || 'all';
+    const minA = Number(overlay.selectionMinAreaM2) || 0;
+    const maxA = Number(overlay.selectionMaxAreaM2) || Infinity;
+    const targetKind: GisAnalysisTargetLayer =
+      selKind === 'valid_half' ? 'valid_half_plots' : selKind === 'full' ? 'plots' : 'all_plots_and_halves';
+    const candidates = extractTargetFeaturesUtm(targetKind, ctx).filter(
+      (f) =>
+        (selBlock === 'all' || f.block === selBlock) &&
+        (selTier === 'all' || f.tier === selTier) &&
+        f.areaSqM >= minA &&
+        f.areaSqM <= maxA
+    );
+    const matched: GisMapOverlayMatchedFeature[] = candidates.map((f) => ({
+      id: f.id,
+      block: f.block,
+      kindLabel: f.kindLabel,
+      ringsUtm: f.ringsUtm,
+      centerUtm: f.centerUtm,
+      areaSqM: f.areaSqM,
+      minDistM: 0,
+      nearestSourceName: selBlock === 'all' ? 'Selection' : selBlock,
+      fillColorHex: overlay.highlightFillColor || '#F59E0B',
+      strokeColorHex: overlay.highlightStrokeColor || '#B45309',
+    }));
+    const totalArea = matched.reduce((s, m) => s + m.areaSqM, 0);
+    return {
+      kind: 'selection',
+      zonePolygonsUtm: [],
+      matchedFeatures: matched,
+      distanceSegments: [],
+      totalMatchedCount: matched.length,
+      totalMatchedAreaSqM: totalArea,
+      estimatedZoneAreaSqM: 0,
+      summaryBadgeText: `Selection: ${matched.length} · ${Math.round(totalArea).toLocaleString()} m²`,
+      minDistM: null,
+      avgDistM: null,
+      maxDistM: null,
+    };
+  }
+
+  const sources = extractSourceGeometriesUtm(overlay.sourceLayer, ctx, overlay.sourceExtraLayerId);
+  const targets = extractTargetFeaturesUtm(overlay.targetLayer, ctx, overlay.targetExtraLayerId);
+
+  const srcLabel = formatGisSourceLayerLabel(overlay.sourceLayer);
+  const tgtLabel = formatGisTargetLayerLabel(overlay.targetLayer);
+
+  if (overlay.kind === 'buffer') {
+    const radiusM = Math.max(0.5, Math.min(2000, Number(overlay.radiusM) || 20));
+    const predicate: GisBufferPredicate = overlay.bufferPredicate || 'intersects';
+    const zonePolygonsUtm: Point2D[][] = [];
+    let estimatedZoneAreaSqM = 0;
+
+    if (overlay.sourceLayer === 'boundary' && result.bring.length >= 3) {
+      const closed = [...result.bring, result.bring[0]];
+      zonePolygonsUtm.push(...buildPolylineBufferPolygonsUtm(closed, radiusM));
+      estimatedZoneAreaSqM = polygonPerimeterUtm(result.bring) * radiusM * 2;
+    } else {
+      sources.polylines.forEach((pl) => {
+        zonePolygonsUtm.push(...buildPolylineBufferPolygonsUtm(pl.pts, radiusM));
+      });
+      sources.points.forEach((pt) => {
+        zonePolygonsUtm.push(buildCirclePolygonUtm(pt.pt, radiusM, 24));
+        estimatedZoneAreaSqM += Math.PI * radiusM * radiusM;
+      });
+      sources.polygons.forEach((poly) => {
+        const off = buildOffsetPolygonUtm(poly.ring, radiusM);
+        if (off.length >= 3) {
+          zonePolygonsUtm.push(off);
+          estimatedZoneAreaSqM += Math.max(0, Math.abs(shoelaceArea(off)) - Math.abs(shoelaceArea(poly.ring)));
+        } else {
+          zonePolygonsUtm.push(...buildPolylineBufferPolygonsUtm([...poly.ring, poly.ring[0]], radiusM));
+        }
+      });
+      if (sources.totalLengthM > 0) {
+        estimatedZoneAreaSqM += sources.totalLengthM * radiusM * 2 + Math.PI * radiusM * radiusM;
+      }
+    }
+
+    const matchedFeatures: GisMapOverlayMatchedFeature[] = [];
+    const distanceSegments: GisMapOverlayDistanceSegment[] = [];
+    const dists: number[] = [];
+
+    targets.forEach((tf) => {
+      const c = computeFeatureToSourceClosestUtm(tf.ringsUtm, tf.centerUtm, sources);
+      if (!Number.isFinite(c.minDistM)) return;
+      const matches =
+        predicate === 'within'
+          ? c.maxVertexDistM <= radiusM
+          : predicate === 'outside'
+          ? c.minDistM > radiusM
+          : c.minDistM <= radiusM;
+      if (!matches) return;
+      dists.push(c.minDistM);
+      matchedFeatures.push({
+        id: tf.id,
+        block: tf.block,
+        kindLabel: tf.kindLabel,
+        ringsUtm: tf.ringsUtm,
+        centerUtm: tf.centerUtm,
+        areaSqM: tf.areaSqM,
+        minDistM: c.minDistM,
+        nearestSourceName: c.sourceName,
+        fillColorHex: overlay.highlightFillColor || '#EF4444',
+        strokeColorHex: overlay.highlightStrokeColor || '#991B1B',
+      });
+      if (overlay.showDistanceLines && c.minDistM > 0.05) {
+        distanceSegments.push({
+          featureId: tf.id,
+          fromUtm: c.fromUtm,
+          toUtm: c.toUtm,
+          distM: c.minDistM,
+          sourceName: c.sourceName,
+        });
+      }
+    });
+
+    matchedFeatures.sort((a, b) => a.minDistM - b.minDistM);
+    distanceSegments.sort((a, b) => a.distM - b.distM);
+
+    const totalArea = matchedFeatures.reduce((s, f) => s + f.areaSqM, 0);
+    const predText =
+      predicate === 'within' ? 'Gudaha' : predicate === 'outside' ? 'Ka baxsan' : `<= ${radiusM}m`;
+
+    return {
+      kind: 'buffer',
+      zonePolygonsUtm,
+      matchedFeatures,
+      distanceSegments,
+      totalMatchedCount: matchedFeatures.length,
+      totalMatchedAreaSqM: totalArea,
+      estimatedZoneAreaSqM,
+      summaryBadgeText: `Buffer ${radiusM}m (${srcLabel} -> ${tgtLabel}, ${predText}): ${matchedFeatures.length} · ${Math.round(totalArea).toLocaleString()} m²`,
+      minDistM: dists.length ? Math.min(...dists) : null,
+      avgDistM: dists.length ? dists.reduce((s, d) => s + d, 0) / dists.length : null,
+      maxDistM: dists.length ? Math.max(...dists) : null,
+    };
+  }
+
+  // Distance Analysis
+  const filterMode: GisDistanceFilterMode = overlay.distanceFilterMode || 'all';
+  const thresholdM = Math.max(0.5, Math.min(5000, Number(overlay.distanceThresholdM) || 20));
+  const matchedFeatures: GisMapOverlayMatchedFeature[] = [];
+  const distanceSegments: GisMapOverlayDistanceSegment[] = [];
+  const dists: number[] = [];
+
+  targets.forEach((tf) => {
+    const c = computeFeatureToSourceClosestUtm(tf.ringsUtm, tf.centerUtm, sources);
+    if (!Number.isFinite(c.minDistM)) return;
+    const passes =
+      filterMode === 'within_max'
+        ? c.minDistM <= thresholdM
+        : filterMode === 'beyond_min'
+        ? c.minDistM >= thresholdM
+        : true;
+    if (!passes) return;
+    dists.push(c.minDistM);
+    matchedFeatures.push({
+      id: tf.id,
+      block: tf.block,
+      kindLabel: tf.kindLabel,
+      ringsUtm: tf.ringsUtm,
+      centerUtm: tf.centerUtm,
+      areaSqM: tf.areaSqM,
+      minDistM: c.minDistM,
+      nearestSourceName: c.sourceName,
+      fillColorHex: overlay.highlightFillColor || '#F59E0B',
+      strokeColorHex: overlay.highlightStrokeColor || '#B45309',
+    });
+    if (overlay.showDistanceLines !== false) {
+      distanceSegments.push({
+        featureId: tf.id,
+        fromUtm: c.fromUtm,
+        toUtm: c.toUtm,
+        distM: c.minDistM,
+        sourceName: c.sourceName,
+      });
+    }
+  });
+
+  matchedFeatures.sort((a, b) => a.minDistM - b.minDistM);
+  distanceSegments.sort((a, b) => a.distM - b.distM);
+
+  const totalArea = matchedFeatures.reduce((s, f) => s + f.areaSqM, 0);
+  const minD = dists.length ? Math.min(...dists) : null;
+  const avgD = dists.length ? dists.reduce((s, d) => s + d, 0) / dists.length : null;
+  const maxD = dists.length ? Math.max(...dists) : null;
+  const filterSuffix =
+    filterMode === 'within_max'
+      ? ` <= ${thresholdM}m`
+      : filterMode === 'beyond_min'
+      ? ` >= ${thresholdM}m`
+      : '';
+
+  return {
+    kind: 'distance',
+    zonePolygonsUtm: [],
+    matchedFeatures,
+    distanceSegments: filterMode === 'all' ? distanceSegments.slice(0, 60) : distanceSegments,
+    totalMatchedCount: matchedFeatures.length,
+    totalMatchedAreaSqM: totalArea,
+    estimatedZoneAreaSqM: 0,
+    summaryBadgeText: `Distance (${tgtLabel} -> ${srcLabel}${filterSuffix}): ${matchedFeatures.length}${minD !== null ? ` · Min ${minD.toFixed(1)}m` : ''}`,
+    minDistM: minD,
+    avgDistM: avgD,
+    maxDistM: maxD,
+  };
 }
 
 function escapeXmlChart(s: string): string {
@@ -549,32 +1366,27 @@ export function runGisAnalysisTool(
 
   switch (categoryId) {
     case 'distance': {
-      const roadDists: number[] = [];
-      const wadiDists: number[] = [];
-      const plotRows: string[][] = [];
+      const fromLayer: GisAnalysisTargetLayer = params.distanceFromLayer || 'plots';
+      const toLayer: GisAnalysisSourceLayer =
+        params.distanceToLayer || (wadiLines.length > 0 ? 'wadis' : 'roads');
+      const filterMode: GisDistanceFilterMode = params.distanceFilterMode || 'all';
+      const thresholdM = Math.max(0.5, Math.min(5000, Number(params.distanceThresholdM) || 20));
 
-      fullPlots.forEach((p) => {
-        let minR = Infinity;
-        for (const rl of roadLines) {
-          const d = pointToPolylineDistanceUtm(p.centerUtm, rl.lineUtm).dist;
-          if (d < minR) minR = d;
-        }
-        let minW = Infinity;
-        for (const wl of wadiLines) {
-          const d = pointToPolylineDistanceUtm(p.centerUtm, wl.lineUtm).dist;
-          if (d < minW) minW = d;
-        }
-        if (Number.isFinite(minR)) roadDists.push(minR);
-        if (Number.isFinite(minW)) wadiDists.push(minW);
-        if (plotRows.length < 15) {
-          plotRows.push([
-            p.id,
-            p.block,
-            Number.isFinite(minR) ? `${Math.round(minR)} m` : '—',
-            Number.isFinite(minW) ? `${Math.round(minW)} m` : '—',
-          ]);
-        }
-      });
+      const overlayGeom = computeMapOverlayAnalysisGeometry(
+        {
+          enabled: true,
+          kind: 'distance',
+          title: 'Falanqaynta Fogaanta',
+          sourceLayer: toLayer,
+          sourceExtraLayerId: params.distanceToExtraId,
+          targetLayer: fromLayer,
+          targetExtraLayerId: params.distanceFromExtraId,
+          distanceFilterMode: filterMode,
+          distanceThresholdM: thresholdM,
+          showDistanceLines: true,
+        },
+        ctx
+      );
 
       // Optional pairwise distance between two chosen blocks
       let pairDistText = '—';
@@ -592,127 +1404,106 @@ export function runGisAnalysisTool(
         pairDistText = `${Math.round(d).toLocaleString()} m (${b1.id} → ${b2.id})`;
       }
 
-      const avgRoad = roadDists.length > 0 ? Math.round(roadDists.reduce((s, v) => s + v, 0) / roadDists.length) : 0;
-      const minWadi = wadiDists.length > 0 ? Math.round(Math.min(...wadiDists)) : null;
+      const fromLabel = formatGisTargetLayerLabel(fromLayer);
+      const toLabel = formatGisSourceLayerLabel(toLayer);
+      const filterDesc =
+        filterMode === 'within_max'
+          ? `≤ ${thresholdM} m`
+          : filterMode === 'beyond_min'
+          ? `≥ ${thresholdM} m`
+          : 'Dhammaan';
       const diagM = result ? Math.round(Math.hypot(result.bb[2] - result.bb[0], result.bb[3] - result.bb[1])) : 0;
+
+      const rows = overlayGeom.matchedFeatures.slice(0, 50).map((f) => [
+        f.id,
+        f.block,
+        `${f.minDistM.toFixed(1)} m`,
+        f.nearestSourceName,
+        `${Math.round(f.areaSqM)} m²`,
+      ]);
 
       return {
         categoryId,
-        title: 'Falanqaynta Fogaanta (Distance Analysis)',
-        summaryText: `Cabirka fogaanta ee ${fullPlots.length} plot ku aaddan waddooyinka (${roadLines.length}), dooxyada (${wadiLines.length}), iyo xuduudka beerta.`,
+        title: `Falanqaynta Fogaanta (${fromLabel} → ${toLabel})`,
+        summaryText: `Cabirka fogaanta (${fromLabel} → ${toLabel}, shuruudda: ${filterDesc}): ${overlayGeom.totalMatchedCount} shay (${Math.round(overlayGeom.totalMatchedAreaSqM).toLocaleString()} m²) ayaa la helay.`,
         metrics: [
-          { label: 'Wareegga Xuduudka', value: `${Math.round(result?.bperim || 0).toLocaleString()} m` },
-          { label: 'Dhexroorka Beerta', value: `${diagM.toLocaleString()} m` },
-          { label: 'Celcelis Fogaanta Waddo', value: roadDists.length ? `${avgRoad} m` : '—' },
-          { label: 'Ugu Dhow Dooxa', value: minWadi !== null ? `${minWadi} m` : 'Doox ma jiro' },
-          { label: 'Fogaanta Laba Block', value: pairDistText },
+          { label: 'Tirada La Helay', value: `${overlayGeom.totalMatchedCount}`, hint: `${Math.round(overlayGeom.totalMatchedAreaSqM).toLocaleString()} m²` },
+          {
+            label: 'Ugu Dhow (Min)',
+            value: overlayGeom.minDistM !== null ? `${overlayGeom.minDistM.toFixed(1)} m` : 'Xog ma jirto',
+          },
+          {
+            label: 'Celceliska Fogaanta',
+            value: overlayGeom.avgDistM !== null ? `${overlayGeom.avgDistM.toFixed(1)} m` : '—',
+          },
+          {
+            label: 'Ugu Fog (Max)',
+            value: overlayGeom.maxDistM !== null ? `${overlayGeom.maxDistM.toFixed(1)} m` : '—',
+          },
+          { label: 'Fogaanta Laba Block', value: pairDistText, hint: `Dhexroor: ${diagM.toLocaleString()} m` },
         ],
         table: {
-          title: 'Fogaanta Plots-ka (Waddo & Dooxa)',
-          headers: ['Plot', 'Block', 'Waddo (m)', 'Dooxa (m)'],
-          rows: plotRows.length > 0 ? plotRows : [['—', '—', '—', '—']],
+          title: `Fogaanta ${fromLabel} → ${toLabel} (${overlayGeom.totalMatchedCount})`,
+          headers: ['ID', 'Block', 'Fogaanta (m)', 'Bartilmaameedka', 'Bedka (m²)'],
+          rows: rows.length > 0 ? rows : [['Wax shuruuddan buuxiyey lama helin', '—', '—', '—', '0']],
         },
         warnings,
       };
     }
 
     case 'buffer': {
-      const target = params.bufferTarget || (wadiLines.length > 0 ? 'wadis' : 'boundary');
-      const radiusM = Math.max(5, Math.min(500, Number(params.bufferRadiusM) || 90));
-      const affectedPlots: { id: string; block: string; areaSqM: number }[] = [];
-      let estimatedBufferAreaSqM = 0;
+      const sourceLayer: GisAnalysisSourceLayer =
+        params.bufferTarget || (wadiLines.length > 0 ? 'wadis' : 'boundary');
+      const targetLayer: GisAnalysisTargetLayer = params.bufferTargetLayer || 'plots';
+      const predicate: GisBufferPredicate = params.bufferPredicate || 'intersects';
+      const radiusM = Math.max(0.5, Math.min(2000, Number(params.bufferRadiusM) || 20));
 
-      if (result) {
-        if (target === 'wadis' && wadiLines.length > 0) {
-          let totalWadiLen = 0;
-          wadiLines.forEach((wl) => {
-            for (let i = 0; i < wl.lineUtm.length - 1; i++) {
-              totalWadiLen += Math.hypot(
-                wl.lineUtm[i + 1][0] - wl.lineUtm[i][0],
-                wl.lineUtm[i + 1][1] - wl.lineUtm[i][1]
-              );
-            }
-          });
-          estimatedBufferAreaSqM = totalWadiLen * radiusM * 2 + Math.PI * radiusM * radiusM;
-          fullPlots.forEach((p) => {
-            const inside = wadiLines.some((wl) => polygonToPolylineDistanceUtm(p.rect, wl.lineUtm) <= radiusM);
-            if (inside) {
-              affectedPlots.push({ id: p.id, block: p.block, areaSqM: getEffectivePlotUtmInfo(p, result).areaSqM });
-            }
-          });
-        } else if (target === 'roads' && roadLines.length > 0) {
-          let totalRoadLen = 0;
-          roadLines.forEach((rl) => {
-            for (let i = 0; i < rl.lineUtm.length - 1; i++) {
-              totalRoadLen += Math.hypot(
-                rl.lineUtm[i + 1][0] - rl.lineUtm[i][0],
-                rl.lineUtm[i + 1][1] - rl.lineUtm[i][1]
-              );
-            }
-          });
-          estimatedBufferAreaSqM = totalRoadLen * radiusM * 2;
-          fullPlots.forEach((p) => {
-            const inside = roadLines.some((rl) => polygonToPolylineDistanceUtm(p.rect, rl.lineUtm) <= radiusM);
-            if (inside) {
-              affectedPlots.push({ id: p.id, block: p.block, areaSqM: getEffectivePlotUtmInfo(p, result).areaSqM });
-            }
-          });
-        } else if (target === 'extra_layers' && (state.extraOverlayLayers?.length || 0) > 0) {
-          (state.extraOverlayLayers || []).forEach((ex) => {
-            ex.pointsLonLat.forEach((pt) => {
-              const cUtm = result.fwd(pt.coord);
-              estimatedBufferAreaSqM += Math.PI * radiusM * radiusM;
-              fullPlots.forEach((p) => {
-                if (
-                  Math.hypot(p.centerUtm[0] - cUtm[0], p.centerUtm[1] - cUtm[1]) <= radiusM &&
-                  !affectedPlots.some((a) => a.id === p.id)
-                ) {
-                  affectedPlots.push({ id: p.id, block: p.block, areaSqM: getEffectivePlotUtmInfo(p, result).areaSqM });
-                }
-              });
-            });
-            ex.linesLonLat.forEach((ln) => {
-              const lUtm = ln.coords.map((pt) => result.fwd(pt));
-              fullPlots.forEach((p) => {
-                if (
-                  polygonToPolylineDistanceUtm(p.rect, lUtm) <= radiusM &&
-                  !affectedPlots.some((a) => a.id === p.id)
-                ) {
-                  affectedPlots.push({ id: p.id, block: p.block, areaSqM: getEffectivePlotUtmInfo(p, result).areaSqM });
-                }
-              });
-            });
-          });
-        } else {
-          // Boundary setback / outward buffer ring
-          const bufferedBoundary = buildOffsetPolygonUtm(result.bring, radiusM);
-          estimatedBufferAreaSqM = Math.max(0, Math.abs(shoelaceArea(bufferedBoundary)) - result.barea);
-          fullPlots.forEach((p) => {
-            const dEdge = polygonToPolylineDistanceUtm(p.rect, [...result.bring, result.bring[0]]);
-            if (dEdge <= radiusM) {
-              affectedPlots.push({ id: p.id, block: p.block, areaSqM: getEffectivePlotUtmInfo(p, result).areaSqM });
-            }
-          });
-        }
-      }
+      const overlayGeom = computeMapOverlayAnalysisGeometry(
+        {
+          enabled: true,
+          kind: 'buffer',
+          title: `Buffer ${radiusM}m`,
+          sourceLayer,
+          sourceExtraLayerId: params.bufferSourceExtraId,
+          targetLayer,
+          targetExtraLayerId: params.bufferTargetExtraId,
+          radiusM,
+          bufferPredicate: predicate,
+          showDistanceLines: true,
+        },
+        ctx
+      );
 
-      const affectedArea = affectedPlots.reduce((s, a) => s + a.areaSqM, 0);
+      const srcLabel = formatGisSourceLayerLabel(sourceLayer);
+      const tgtLabel = formatGisTargetLayerLabel(targetLayer);
+      const predLabel =
+        predicate === 'within'
+          ? 'Dhammaan gudaha (Within)'
+          : predicate === 'outside'
+          ? 'Ka baxsan (Outside)'
+          : `Is-taabasho / <= ${radiusM}m`;
+
+      const rows = overlayGeom.matchedFeatures.slice(0, 50).map((f) => [
+        f.id,
+        f.block,
+        `${f.minDistM.toFixed(1)} m`,
+        `${Math.round(f.areaSqM)} m²`,
+      ]);
+
       return {
         categoryId,
-        title: `Falanqaynta Buffer (${radiusM}m)`,
-        summaryText: `Aagga Buffer-ka ${radiusM}m ee "${target}": ${affectedPlots.length} plot (${Math.round(affectedArea).toLocaleString()} m²) ayaa ku dhacaya xadka ilaalinta.`,
+        title: `Falanqaynta Buffer ${radiusM}m (${srcLabel} → ${tgtLabel})`,
+        summaryText: `Buffer-ka ${radiusM}m ee ${srcLabel} (${predLabel}): ${overlayGeom.totalMatchedCount} ${tgtLabel} (${Math.round(overlayGeom.totalMatchedAreaSqM).toLocaleString()} m²) ayaa ku soo baxay natiijada.`,
         metrics: [
-          { label: 'Gacanka Buffer', value: `${radiusM} m` },
-          { label: 'Bedka Buffer Zone', value: `${Math.round(estimatedBufferAreaSqM).toLocaleString()} m²` },
-          { label: 'Plots Ku Jira Buffer', value: `${affectedPlots.length}` },
-          { label: 'Bedka Plots-ka Ku Jira', value: `${Math.round(affectedArea).toLocaleString()} m²` },
+          { label: 'Gacanka Buffer', value: `${radiusM} m`, hint: predLabel },
+          { label: `Tirada ${tgtLabel}`, value: `${overlayGeom.totalMatchedCount}` },
+          { label: `Bedka ${tgtLabel}`, value: `${Math.round(overlayGeom.totalMatchedAreaSqM).toLocaleString()} m²` },
+          { label: 'Bedka Buffer Zone', value: `${Math.round(overlayGeom.estimatedZoneAreaSqM).toLocaleString()} m²` },
         ],
         table: {
-          title: `Plots-ka Ku Dhaca Buffer ${radiusM}m`,
-          headers: ['Plot ID', 'Block', 'Bedka (m²)'],
-          rows:
-            affectedPlots.slice(0, 15).map((a) => [a.id, a.block, `${Math.round(a.areaSqM)} m²`]) ||
-            [['—', '—', '—']],
+          title: `${tgtLabel} Ku Dhaca Buffer ${radiusM}m (${overlayGeom.totalMatchedCount})`,
+          headers: ['ID', 'Block', 'Fogaanta (m)', 'Bedka (m²)'],
+          rows: rows.length > 0 ? rows : [['Wax ku dhacay buffer-kan lama helin', '—', '—', '0']],
         },
         warnings,
       };

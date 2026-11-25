@@ -30,6 +30,7 @@ import { LandSubdivisionState, SubdivisionComputationResult } from '../types/lan
 import {
   LayoutElement,
   MapFrameElement,
+  MapFrameGisAnalysisOverlay,
   PdfExportQualityOptions,
   PrintExportFormat,
   PrintLayoutDocument,
@@ -503,6 +504,58 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     setSelectedElementId(rebound[0]?.id || null);
   };
 
+  const handleApplyOverlayToMap = (overlay: MapFrameGisAnalysisOverlay) => {
+    const base = previewDoc || history.present;
+    if (activeMapFrame) {
+      commitDoc({
+        ...base,
+        elements: base.elements.map((el) =>
+          el.id === activeMapFrame.id && el.type === 'map'
+            ? { ...el, gisAnalysisOverlay: overlay }
+            : el
+        ),
+      });
+      setSelectedElementId(activeMapFrame.id);
+      return;
+    }
+
+    // If current page has no MapFrame yet, automatically create one filling page margins with the overlay attached
+    const dims = getPageDimensionsMm(base.pageConfig);
+    const m = base.pageConfig.marginsMm;
+    const xMm = Math.max(4, m.left);
+    const yMm = Math.max(4, m.top);
+    const widthMm = Math.max(50, dims.widthMm - xMm - Math.max(4, m.right));
+    const heightMm = Math.max(50, dims.heightMm - yMm - Math.max(4, m.bottom));
+    const proj = resolveProjectGisData(activeCaseId, renderContext);
+    const created = createMapFrameElement({
+      pageId: resolvedPageId,
+      projectId: activeCaseId,
+      xMm,
+      yMm,
+      widthMm,
+      heightMm,
+      subdivisionResult: proj.result,
+      existingElements: base.elements,
+    });
+    const withOverlay: MapFrameElement = {
+      ...created,
+      gisAnalysisOverlay: overlay,
+    };
+    commitDoc({
+      ...base,
+      elements: [...base.elements, withOverlay],
+    });
+    setSelectedElementId(withOverlay.id);
+    setActiveTool('select');
+  };
+
+  const handleClearOverlayFromMap = () => {
+    if (!activeMapFrame) return;
+    handleUpdateElement(activeMapFrame.id, (el) =>
+      el.type === 'map' ? { ...el, gisAnalysisOverlay: null } : el
+    );
+  };
+
   const handleExportFormat = async (
     format: PrintExportFormat,
     pdfOptions?: PdfExportQualityOptions
@@ -649,6 +702,19 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
             <Sparkles className="w-3.5 h-3.5 stroke-[2.3]" />
             <span>GIS Analysis</span>
           </button>
+          {activeMapFrame?.gisAnalysisOverlay?.enabled && (
+            <button
+              type="button"
+              data-testid="clear-active-map-analysis-btn"
+              onClick={handleClearOverlayFromMap}
+              title="Ka nadiifi falanqaynta GIS ee saaran khariidadda"
+              className="px-2 py-1 rounded-xl bg-amber-500/20 hover:bg-rose-500/25 border border-amber-400/50 text-amber-200 hover:text-rose-200 text-[10px] font-extrabold whitespace-nowrap flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              <span>
+                {activeMapFrame.gisAnalysisOverlay.matchedCount ?? 0} Natiijo ×
+              </span>
+            </button>
+          )}
           <div className="flex items-center gap-1 shrink-0">
             {doc.pages.map((pg, idx) => (
               <button
@@ -1255,6 +1321,9 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
             savedCase={activeProj.savedCase}
             subdivisionState={activeProj.state}
             subdivisionResult={activeProj.result}
+            activeMapOverlay={activeMapFrame?.gisAnalysisOverlay || null}
+            onApplyOverlayToMap={handleApplyOverlayToMap}
+            onClearOverlayFromMap={handleClearOverlayFromMap}
             onClose={() => setIsGisAnalysisOpen(false)}
             onInsertElement={handleInsertElement}
             onInsertReportElements={handleInsertReportElements}

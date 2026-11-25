@@ -26,11 +26,20 @@ import {
 } from 'lucide-react';
 import { AssetQualityTier, SavedInheritanceCase } from '../types/inheritance';
 import { LandSubdivisionState, SubdivisionComputationResult } from '../types/landSubdivision';
-import { LayoutElement, PrintLayoutDocument } from '../types/printLayout';
+import {
+  GisAnalysisSourceLayer,
+  GisAnalysisTargetLayer,
+  GisBufferPredicate,
+  GisDistanceFilterMode,
+  LayoutElement,
+  MapFrameGisAnalysisOverlay,
+  PrintLayoutDocument,
+} from '../types/printLayout';
 import { buildDemSamplerForSubdivision, DemSampler } from '../utils/demAndRoadTierEngine';
 import {
   buildGisAnalysisCsvReport,
   buildGisAnalysisPlainTextReport,
+  computeMapOverlayAnalysisGeometry,
   GIS_ANALYSIS_CATEGORIES,
   GisAnalysisCategoryId,
   GisAnalysisParameters,
@@ -51,6 +60,9 @@ interface PrintLayoutGisAnalysisModalProps {
   savedCase: SavedInheritanceCase | null;
   subdivisionState: LandSubdivisionState;
   subdivisionResult: SubdivisionComputationResult | null;
+  activeMapOverlay?: MapFrameGisAnalysisOverlay | null;
+  onApplyOverlayToMap?: (overlay: MapFrameGisAnalysisOverlay) => void;
+  onClearOverlayFromMap?: () => void;
   onClose: () => void;
   onInsertElement: (el: LayoutElement) => void;
   onInsertReportElements: (elements: LayoutElement[], addNewPageFirst: boolean) => void;
@@ -93,15 +105,32 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
   savedCase,
   subdivisionState,
   subdivisionResult,
+  activeMapOverlay,
+  onApplyOverlayToMap,
+  onClearOverlayFromMap,
   onClose,
   onInsertElement,
   onInsertReportElements,
   onNotify,
 }) => {
-  const [activeCategory, setActiveCategory] = useState<GisAnalysisCategoryId>('distance');
-  const [params, setParams] = useState<GisAnalysisParameters>({
-    bufferTarget: 'wadis',
-    bufferRadiusM: 90,
+  const [activeCategory, setActiveCategory] = useState<GisAnalysisCategoryId>('buffer');
+  const [params, setParams] = useState<GisAnalysisParameters>(() => ({
+    bufferTarget:
+      (subdivisionState.wadiItems?.length || 0) > 0 ||
+      (subdivisionState.prebuiltSubdivision?.wadiLinesLonLat?.length || 0) > 0
+        ? 'wadis'
+        : 'boundary',
+    bufferTargetLayer: 'plots',
+    bufferPredicate: 'intersects',
+    bufferRadiusM: 20,
+    distanceFromLayer: 'plots',
+    distanceToLayer:
+      (subdivisionState.wadiItems?.length || 0) > 0 ||
+      (subdivisionState.prebuiltSubdivision?.wadiLinesLonLat?.length || 0) > 0
+        ? 'wadis'
+        : 'roads',
+    distanceFilterMode: 'within_max',
+    distanceThresholdM: 20,
     overlayOp: 'intersect',
     overlayLayerB: 'special_areas',
     simplifyToleranceM: 0.5,
@@ -111,9 +140,19 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
     chartKind: 'tier_bar',
     thematicField: 'tier',
     thematicMethod: 'categorical',
-  });
+  }));
+  const [overlayZoneColor, setOverlayZoneColor] = useState('#0EA5E9');
+  const [overlayHighlightColor, setOverlayHighlightColor] = useState('#EF4444');
+  const [showDistLines, setShowDistLines] = useState(true);
+  const [showDistLabels, setShowDistLabels] = useState(true);
+  const [showCountBadge, setShowCountBadge] = useState(true);
   const [demSampler, setDemSampler] = useState<DemSampler | null>(null);
   const [isLoadingDem, setIsLoadingDem] = useState(false);
+
+  const extraLayerOptions = useMemo(
+    () => (subdivisionState.extraOverlayLayers || []).map((l) => ({ id: l.id, name: l.name })),
+    [subdivisionState.extraOverlayLayers]
+  );
 
   const blockOptions = useMemo(() => {
     const raw = (subdivisionResult?.blocks || [])
@@ -328,6 +367,84 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
     onClose();
   };
 
+  const canApplyToCanvas =
+    activeCategory === 'buffer' ||
+    activeCategory === 'distance' ||
+    activeCategory === 'selection' ||
+    activeCategory === 'thematic_maps';
+
+  const handleApplyCurrentAnalysisToMap = () => {
+    if (!onApplyOverlayToMap) return;
+    if (!subdivisionResult) {
+      onNotify('Xog Ma Jirto', 'Fadlan marka hore fur mashruuc leh xuduud iyo plots.');
+      return;
+    }
+    const kind: MapFrameGisAnalysisOverlay['kind'] =
+      activeCategory === 'buffer'
+        ? 'buffer'
+        : activeCategory === 'distance'
+        ? 'distance'
+        : activeCategory === 'selection'
+        ? 'selection'
+        : 'thematic';
+
+    const draftOverlay: MapFrameGisAnalysisOverlay = {
+      enabled: true,
+      kind,
+      title: analysisResult.title,
+      sourceLayer:
+        kind === 'buffer'
+          ? params.bufferTarget || 'wadis'
+          : params.distanceToLayer || 'wadis',
+      sourceExtraLayerId:
+        kind === 'buffer' ? params.bufferSourceExtraId : params.distanceToExtraId,
+      targetLayer:
+        kind === 'buffer'
+          ? params.bufferTargetLayer || 'plots'
+          : params.distanceFromLayer || 'plots',
+      targetExtraLayerId:
+        kind === 'buffer' ? params.bufferTargetExtraId : params.distanceFromExtraId,
+      radiusM: Math.max(0.5, Math.min(2000, Number(params.bufferRadiusM) || 20)),
+      bufferPredicate: params.bufferPredicate || 'intersects',
+      distanceFilterMode: params.distanceFilterMode || 'within_max',
+      distanceThresholdM: Math.max(0.5, Math.min(5000, Number(params.distanceThresholdM) || 20)),
+      selectionBlockId: params.selectionBlockId || 'all',
+      selectionTier: params.selectionTier || 'all',
+      selectionKind: params.selectionKind || 'all',
+      selectionMinAreaM2: params.selectionMinAreaM2,
+      selectionMaxAreaM2: params.selectionMaxAreaM2,
+      thematicField:
+        params.thematicField === 'area' || params.thematicField === 'wadi_dist'
+          ? params.thematicField
+          : 'tier',
+      zoneFillColor: overlayZoneColor,
+      zoneStrokeColor: '#0284C7',
+      highlightFillColor: overlayHighlightColor,
+      highlightStrokeColor: kind === 'buffer' ? '#991B1B' : '#B45309',
+      showDistanceLines: showDistLines,
+      showDistanceLabels: showDistLabels,
+      showCountBadge: showCountBadge,
+    };
+
+    const computed = computeMapOverlayAnalysisGeometry(draftOverlay, {
+      savedCase,
+      state: subdivisionState,
+      result: subdivisionResult,
+    });
+
+    onApplyOverlayToMap({
+      ...draftOverlay,
+      matchedCount: computed.totalMatchedCount,
+      matchedAreaSqM: computed.totalMatchedAreaSqM,
+      summaryLine: computed.summaryBadgeText,
+    });
+    onNotify(
+      'Falanqaynta Waxaa La Saaray Khariidadda',
+      computed.summaryBadgeText
+    );
+    onClose();
+  };
+
   const safeSlug = (savedCase?.caseName || 'GIS_Analysis').replace(/[^a-zA-Z0-9_-]+/g, '_');
 
   return (
@@ -407,77 +524,357 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
           {/* Right Workspace */}
           <div className="flex-1 min-h-0 overflow-y-auto p-3.5 sm:p-4 space-y-3.5">
             {/* Context-specific Controls */}
-            {activeCategory === 'distance' && blockOptions.length >= 2 && (
-              <div className="grid grid-cols-2 gap-2 p-2.5 rounded-2xl bg-[#111b2e] border border-[#223250]">
-                <div>
-                  <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
-                    Block-ka 1aad (Ka Bilow)
-                  </label>
-                  <select
-                    value={params.distanceFromId || ''}
-                    onChange={(e) => setParams((p) => ({ ...p, distanceFromId: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
-                  >
-                    {blockOptions.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
+            {activeCategory === 'distance' && (
+              <div className="space-y-2.5 p-3 rounded-2xl bg-[#111b2e] border border-[#223250]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Lakabka La Cabirayo (Layer A — From)
+                    </label>
+                    <select
+                      data-testid="distance-from-layer-select"
+                      value={params.distanceFromLayer || 'plots'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          distanceFromLayer: e.target.value as GisAnalysisTargetLayer,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="plots">Plots Buuxa</option>
+                      <option value="valid_half_plots">Half Plots (Sax)</option>
+                      <option value="all_plots_and_halves">Plots + Half Plots</option>
+                      <option value="blocks">Blocks</option>
+                      <option value="extra_layers">Lakabyada Dibadda (Imported/Drawn)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Ku Aaddan Lakabka (Layer B — To)
+                    </label>
+                    <select
+                      data-testid="distance-to-layer-select"
+                      value={params.distanceToLayer || 'wadis'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          distanceToLayer: e.target.value as GisAnalysisSourceLayer,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="wadis">Dooxyada (Wadis)</option>
+                      <option value="roads">Waddooyinka (Roads)</option>
+                      <option value="boundary">Xuduudka Beerta (Boundary)</option>
+                      <option value="blocks">Blocks</option>
+                      <option value="plots">Plots</option>
+                      <option value="special_plots">Aagagga Gaarka ah (Special Areas)</option>
+                      <option value="extra_layers">Lakabyada Dibadda (Imported/Drawn)</option>
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
-                    Block-ka 2aad (Ku Xidho)
-                  </label>
-                  <select
-                    value={params.distanceToId || ''}
-                    onChange={(e) => setParams((p) => ({ ...p, distanceToId: e.target.value }))}
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
-                  >
-                    {blockOptions.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
+
+                {((params.distanceFromLayer === 'extra_layers' ||
+                  params.distanceToLayer === 'extra_layers') &&
+                  extraLayerOptions.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {params.distanceFromLayer === 'extra_layers' && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                          Dooro Lakabka Dibadda (From)
+                        </label>
+                        <select
+                          value={params.distanceFromExtraId || 'all'}
+                          onChange={(e) =>
+                            setParams((p) => ({ ...p, distanceFromExtraId: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                        >
+                          <option value="all">Dhammaan Lakabyada Dibadda</option>
+                          {extraLayerOptions.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {params.distanceToLayer === 'extra_layers' && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                          Dooro Lakabka Dibadda (To)
+                        </label>
+                        <select
+                          value={params.distanceToExtraId || 'all'}
+                          onChange={(e) =>
+                            setParams((p) => ({ ...p, distanceToExtraId: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                        >
+                          <option value="all">Dhammaan Lakabyada Dibadda</option>
+                          {extraLayerOptions.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Shaandheynta Fogaanta (Distance Filter)
+                    </label>
+                    <select
+                      data-testid="distance-filter-mode-select"
+                      value={params.distanceFilterMode || 'within_max'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          distanceFilterMode: e.target.value as GisDistanceFilterMode,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="within_max">Ugu badnaan (≤ Mitir) — Tusaale ≤ 20m</option>
+                      <option value="beyond_min">Ka fog (≥ Mitir)</option>
+                      <option value="all">Dhammaan (All Features)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Xadka Fogaanta (Mitir): {params.distanceThresholdM || 20} m
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={2000}
+                        step={1}
+                        data-testid="distance-threshold-input"
+                        value={params.distanceThresholdM ?? 20}
+                        onChange={(e) =>
+                          setParams((p) => ({
+                            ...p,
+                            distanceThresholdM: Math.max(1, Number(e.target.value) || 20),
+                          }))
+                        }
+                        className="w-20 px-2 py-1.5 rounded-xl bg-[#0a1220] border border-[#38bdf8]/60 text-xs font-black text-white font-mono-numbers"
+                      />
+                      {[10, 20, 30, 50, 100].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() =>
+                            setParams((p) => ({
+                              ...p,
+                              distanceThresholdM: d,
+                              distanceFilterMode: p.distanceFilterMode === 'all' ? 'within_max' : p.distanceFilterMode,
+                            }))
+                          }
+                          className={`flex-1 py-1.5 rounded-xl text-[10.5px] font-extrabold cursor-pointer ${
+                            (params.distanceThresholdM ?? 20) === d
+                              ? 'bg-[#38bdf8] text-[#060d18]'
+                              : 'bg-[#0a1220] text-[#cbd5e1] border border-[#223250]'
+                          }`}
+                        >
+                          {d}m
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
+
+                {blockOptions.length >= 2 && (
+                  <div className="grid grid-cols-2 gap-2 pt-1.5 border-t border-[#1c2b47]">
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                        Block-ka 1aad (Isbarbardhig)
+                      </label>
+                      <select
+                        value={params.distanceFromId || ''}
+                        onChange={(e) => setParams((p) => ({ ...p, distanceFromId: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                      >
+                        {blockOptions.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                        Block-ka 2aad (Ku Xidho)
+                      </label>
+                      <select
+                        value={params.distanceToId || ''}
+                        onChange={(e) => setParams((p) => ({ ...p, distanceToId: e.target.value }))}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                      >
+                        {blockOptions.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {activeCategory === 'buffer' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-2.5 rounded-2xl bg-[#111b2e] border border-[#223250]">
-                <div>
-                  <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
-                    Bartilmaameedka Buffer-ka
-                  </label>
-                  <select
-                    value={params.bufferTarget || 'wadis'}
-                    onChange={(e) =>
-                      setParams((p) => ({
-                        ...p,
-                        bufferTarget: e.target.value as GisAnalysisParameters['bufferTarget'],
-                      }))
-                    }
-                    className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
-                  >
-                    <option value="wadis">Dooxyada (Wadis)</option>
-                    <option value="boundary">Xuduudka Beerta (Setback)</option>
-                    <option value="roads">Waddooyinka (Roads)</option>
-                    <option value="extra_layers">Lakabyada Dibadda (Extra GIS)</option>
-                  </select>
+              <div className="space-y-2.5 p-3 rounded-2xl bg-[#111b2e] border border-[#223250]">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Isha Buffer-ka (Source Layer)
+                    </label>
+                    <select
+                      data-testid="buffer-source-layer-select"
+                      value={params.bufferTarget || 'wadis'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          bufferTarget: e.target.value as GisAnalysisSourceLayer,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="wadis">Dooxyada (Wadis)</option>
+                      <option value="roads">Waddooyinka (Roads)</option>
+                      <option value="boundary">Xuduudka Beerta (Boundary)</option>
+                      <option value="blocks">Blocks</option>
+                      <option value="plots">Plots</option>
+                      <option value="special_plots">Aagagga Gaarka ah</option>
+                      <option value="extra_layers">Lakabyada Dibadda (Imported/Drawn)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Lakabka La Hubinayo (Target Layer)
+                    </label>
+                    <select
+                      data-testid="buffer-target-layer-select"
+                      value={params.bufferTargetLayer || 'plots'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          bufferTargetLayer: e.target.value as GisAnalysisTargetLayer,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="plots">Plots Buuxa</option>
+                      <option value="valid_half_plots">Half Plots (Sax)</option>
+                      <option value="all_plots_and_halves">Plots + Half Plots</option>
+                      <option value="blocks">Blocks</option>
+                      <option value="extra_layers">Lakabyada Dibadda</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                      Shuruudda Spatial (Predicate)
+                    </label>
+                    <select
+                      data-testid="buffer-predicate-select"
+                      value={params.bufferPredicate || 'intersects'}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          bufferPredicate: e.target.value as GisBufferPredicate,
+                        }))
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                    >
+                      <option value="intersects">Is-taabasho / ≤ Buffer (Intersects)</option>
+                      <option value="within">Dhammaan Gudaha (Completely Within)</option>
+                      <option value="outside">Ka Baxsan Buffer (Outside)</option>
+                    </select>
+                  </div>
                 </div>
+
+                {((params.bufferTarget === 'extra_layers' ||
+                  params.bufferTargetLayer === 'extra_layers') &&
+                  extraLayerOptions.length > 0) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {params.bufferTarget === 'extra_layers' && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                          Lakabka Isha Dibadda (Source)
+                        </label>
+                        <select
+                          value={params.bufferSourceExtraId || 'all'}
+                          onChange={(e) =>
+                            setParams((p) => ({ ...p, bufferSourceExtraId: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                        >
+                          <option value="all">Dhammaan Lakabyada Dibadda</option>
+                          {extraLayerOptions.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                    {params.bufferTargetLayer === 'extra_layers' && (
+                      <div>
+                        <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
+                          Lakabka Bartilmaameedka Dibadda (Target)
+                        </label>
+                        <select
+                          value={params.bufferTargetExtraId || 'all'}
+                          onChange={(e) =>
+                            setParams((p) => ({ ...p, bufferTargetExtraId: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-xl bg-[#0a1220] border border-[#223250] text-xs font-bold text-white"
+                        >
+                          <option value="all">Dhammaan Lakabyada Dibadda</option>
+                          {extraLayerOptions.map((ex) => (
+                            <option key={ex.id} value={ex.id}>
+                              {ex.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div>
                   <label className="block text-[10px] font-bold text-[#a9b8d0] mb-1">
-                    Gacanka Buffer (Mitir): {params.bufferRadiusM || 90} m
+                    Gacanka Buffer (Mitir): {params.bufferRadiusM || 20} m
                   </label>
-                  <div className="flex items-center gap-1.5">
-                    {[30, 50, 90, 150, 250].map((r) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={2000}
+                      step={1}
+                      data-testid="buffer-radius-input"
+                      value={params.bufferRadiusM ?? 20}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          bufferRadiusM: Math.max(1, Number(e.target.value) || 20),
+                        }))
+                      }
+                      className="w-20 px-2 py-1.5 rounded-xl bg-[#0a1220] border border-[#38bdf8]/60 text-xs font-black text-white font-mono-numbers"
+                    />
+                    {[10, 20, 30, 50, 90, 150].map((r) => (
                       <button
                         key={r}
                         type="button"
                         onClick={() => setParams((p) => ({ ...p, bufferRadiusM: r }))}
-                        className={`flex-1 py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
-                          (params.bufferRadiusM || 90) === r
+                        className={`flex-1 min-w-[44px] py-1.5 rounded-xl text-[11px] font-extrabold cursor-pointer ${
+                          (params.bufferRadiusM || 20) === r
                             ? 'bg-[#38bdf8] text-[#060d18]'
                             : 'bg-[#0a1220] text-[#cbd5e1] border border-[#223250]'
                         }`}
@@ -486,6 +883,58 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Map Canvas Overlay Display Controls (shown for map-visualizable categories) */}
+            {canApplyToCanvas && (
+              <div className="p-2.5 rounded-2xl bg-[#0d1729] border border-[#223250] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#cbd5e1] font-bold">
+                    <input
+                      type="color"
+                      value={overlayZoneColor}
+                      onChange={(e) => setOverlayZoneColor(e.target.value)}
+                      className="w-6 h-6 rounded border border-[#223250] bg-transparent cursor-pointer"
+                    />
+                    <span>Aagga Buffer</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-[#cbd5e1] font-bold">
+                    <input
+                      type="color"
+                      value={overlayHighlightColor}
+                      onChange={(e) => setOverlayHighlightColor(e.target.value)}
+                      className="w-6 h-6 rounded border border-[#223250] bg-transparent cursor-pointer"
+                    />
+                    <span>Midabka Natiijada</span>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-3 text-[10.5px] text-[#a9b8d0]">
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showDistLines}
+                      onChange={(e) => setShowDistLines(e.target.checked)}
+                    />
+                    <span>Xariiqda Fogaanta</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showDistLabels}
+                      onChange={(e) => setShowDistLabels(e.target.checked)}
+                    />
+                    <span>Mitirka (m)</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showCountBadge}
+                      onChange={(e) => setShowCountBadge(e.target.checked)}
+                    />
+                    <span>Tirada Khariidadda</span>
+                  </label>
                 </div>
               </div>
             )}
@@ -935,6 +1384,30 @@ export const PrintLayoutGisAnalysisModal: React.FC<PrintLayoutGisAnalysisModalPr
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
+            {activeMapOverlay?.enabled && onClearOverlayFromMap && (
+              <button
+                type="button"
+                data-testid="gis-clear-map-overlay-btn"
+                onClick={() => {
+                  onClearOverlayFromMap();
+                  onNotify('Waa la Nadiifiyey', 'Lakabka falanqaynta GIS waa laga saaray khariidadda.');
+                }}
+                className="px-2.5 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/45 text-[11px] font-extrabold text-rose-300 cursor-pointer"
+              >
+                Ka Saaro Khariidadda
+              </button>
+            )}
+            {canApplyToCanvas && onApplyOverlayToMap && (
+              <button
+                type="button"
+                data-testid="gis-apply-to-map-btn"
+                onClick={handleApplyCurrentAnalysisToMap}
+                className="px-3 py-1.5 rounded-xl bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#060d18] text-[11px] font-black flex items-center gap-1 shadow-sm cursor-pointer"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Ku Dabaq Khariidadda Canvas-ka</span>
+              </button>
+            )}
             {analysisResult.chartSvgDataUrl && (
               <button
                 type="button"

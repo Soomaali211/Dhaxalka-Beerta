@@ -220,10 +220,12 @@ import {
   buildVectorMultiPagePdfBytes,
 } from '../src/utils/pdfBinaryWriter';
 import { svgStringToPdfPageData } from '../src/utils/svgToPdfVector';
+import { MapFrameElement } from '../src/types/printLayout';
 import {
   buildGisAnalysisCsvReport,
   buildGisAnalysisPlainTextReport,
   buildGisChartSvgString,
+  computeMapOverlayAnalysisGeometry,
   GIS_ANALYSIS_CATEGORIES,
   runGisAnalysisTool,
 } from '../src/utils/gisAnalysisEngine';
@@ -7527,12 +7529,18 @@ async function runSection32ImportGisAnalysisAndVectorPdfTests() {
     nashqadOpenHtml.includes('Import') &&
       nashqadSrc.includes('Samee Nashqad') &&
       nashqadSrc.includes('Soo Geli Nashqad') &&
+      nashqadSrc.includes('import-layer-and-draw-menu-item') &&
+      nashqadSrc.includes('gis-layer-studio-modal') &&
+      nashqadSrc.includes('gis-layer-tab-import') &&
+      nashqadSrc.includes('gis-layer-tab-draw') &&
+      !nashqadSrc.includes('data-testid="import-layer-menu-item"') &&
+      !nashqadSrc.includes('data-testid="manual-drawing-menu-item"') &&
       nashqadSrc.includes('Import Layer') &&
       nashqadSrc.includes('Manual Drawing') &&
       nashqadSrc.includes('Point Drawing') &&
       nashqadSrc.includes('Line Drawing') &&
       nashqadSrc.includes('Polygon Drawing'),
-    '32.1d: NashqadFabAndModals retains Samee/Soo Geli Nashqad and adds Import Layer + Manual Drawing (Point/Line/Polygon) inside existing Import menu'
+    '32.1d: NashqadFabAndModals merges Import Layer and Manual Drawing into ONE menu option containing both choices inside a unified modal'
   );
 
   // 32.2 Print Layout GIS Analysis Button + All 14 Real GIS Analysis Tools
@@ -7629,6 +7637,8 @@ async function runSection32ImportGisAnalysisAndVectorPdfTests() {
       savedCase: testCase,
       subdivisionState: baseState,
       subdivisionResult: baseSub,
+      onApplyOverlayToMap: () => {},
+      onClearOverlayFromMap: () => {},
       onClose: () => {},
       onInsertElement: () => {},
       onInsertReportElements: () => {},
@@ -7711,6 +7721,127 @@ async function runSection32ImportGisAnalysisAndVectorPdfTests() {
       exportModalHtml.includes('data-testid="pdf-preset-raster-300"') &&
       exportModalHtml.includes('data-testid="pdf-preset-raster-600"'),
     '32.3: Vector PDF generator outputs valid PDF 1.4 with native Type1 fonts, exact A4 MediaBox, vector path/text streams, and Export modal offers Vector/Raster 300 & 600 DPI presets'
+  );
+
+  // 32.4 Advanced Multi-Layer Buffer (20m) & Distance Analysis Rendered Directly on Print Layout Map Canvas & Vector PDF
+  const wadiCenterLonLat: [number, number] = baseSub
+    ? baseSub.inv([
+        (baseSub.bb[0] + baseSub.bb[2]) / 2,
+        (baseSub.bb[1] + baseSub.bb[3]) / 2,
+      ])
+    : [44.065, 9.56];
+  const wadiStartLonLat: [number, number] = baseSub
+    ? baseSub.inv([baseSub.bb[0] + 15, (baseSub.bb[1] + baseSub.bb[3]) / 2])
+    : [44.063, 9.56];
+  const wadiEndLonLat: [number, number] = baseSub
+    ? baseSub.inv([baseSub.bb[2] - 15, (baseSub.bb[1] + baseSub.bb[3]) / 2])
+    : [44.067, 9.56];
+
+  const stateWithWadi: typeof baseState = {
+    ...baseState,
+    wadiItems: [
+      {
+        name: 'Dooxa Dhexe',
+        type: 'Line',
+        coords: [wadiStartLonLat, wadiCenterLonLat, wadiEndLonLat],
+      },
+    ],
+  };
+
+  const wadiBufferToolRes = runGisAnalysisTool(
+    'buffer',
+    { savedCase: testCase, state: stateWithWadi, result: baseSub },
+    {
+      bufferTarget: 'wadis',
+      bufferTargetLayer: 'plots',
+      bufferPredicate: 'intersects',
+      bufferRadiusM: 20,
+    }
+  );
+  const bufferOverlayCfg: NonNullable<MapFrameElement['gisAnalysisOverlay']> = {
+    enabled: true,
+    kind: 'buffer',
+    title: 'Buffer 20m (Dooxyada -> Plots)',
+    sourceLayer: 'wadis',
+    targetLayer: 'plots',
+    radiusM: 20,
+    bufferPredicate: 'intersects',
+    showDistanceLines: true,
+    showDistanceLabels: true,
+    showCountBadge: true,
+  };
+  const bufferOverlayGeom = computeMapOverlayAnalysisGeometry(bufferOverlayCfg, {
+    savedCase: testCase,
+    state: stateWithWadi,
+    result: baseSub,
+  });
+
+  const distOverlayCfg: NonNullable<MapFrameElement['gisAnalysisOverlay']> = {
+    enabled: true,
+    kind: 'distance',
+    title: 'Distance <= 20m (Plots -> Dooxyada)',
+    sourceLayer: 'wadis',
+    targetLayer: 'plots',
+    distanceFilterMode: 'within_max',
+    distanceThresholdM: 20,
+    showDistanceLines: true,
+    showDistanceLabels: true,
+    showCountBadge: true,
+  };
+  const distOverlayGeom = computeMapOverlayAnalysisGeometry(distOverlayCfg, {
+    savedCase: testCase,
+    state: stateWithWadi,
+    result: baseSub,
+  });
+
+  const bufferDoc: typeof populatedDoc = {
+    ...populatedDoc,
+    elements: populatedDoc.elements.map((el) =>
+      el.type === 'map' ? { ...el, gisAnalysisOverlay: bufferOverlayCfg } : el
+    ),
+  };
+  const distDoc: typeof populatedDoc = {
+    ...populatedDoc,
+    elements: populatedDoc.elements.map((el) =>
+      el.type === 'map' ? { ...el, gisAnalysisOverlay: distOverlayCfg } : el
+    ),
+  };
+  const wadiRenderCtx: PrintLayoutRenderContext = {
+    savedCases: [testCase],
+    activeCaseId: testCase.id,
+    liveSubdivisionState: stateWithWadi,
+    liveSubdivisionResult: baseSub,
+  };
+
+  const bufferSvg = buildPageSvgString(bufferDoc, bufferDoc.pages[0].id, wadiRenderCtx, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+  const distSvg = buildPageSvgString(distDoc, distDoc.pages[0].id, wadiRenderCtx, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+  const bufferVecPdf = await buildPrintLayoutPdfBytes(bufferDoc, wadiRenderCtx, {
+    mode: 'vector',
+    dpi: 300,
+  });
+  const bufferVecText = Buffer.from(bufferVecPdf).toString('latin1');
+
+  assert(
+    bufferOverlayGeom.totalMatchedCount > 0 &&
+      bufferOverlayGeom.totalMatchedCount === distOverlayGeom.totalMatchedCount &&
+      bufferOverlayGeom.zonePolygonsUtm.length > 0 &&
+      wadiBufferToolRes.metrics[1]?.value === String(bufferOverlayGeom.totalMatchedCount) &&
+      bufferSvg.includes('data-layer="gis-analysis-zones"') &&
+      bufferSvg.includes('data-layer="gis-analysis-highlights"') &&
+      bufferSvg.includes('data-layer="gis-analysis-badge"') &&
+      bufferSvg.includes(`Buffer 20m`) &&
+      distSvg.includes('data-layer="gis-analysis-distance-lines"') &&
+      bufferVecText.startsWith('%PDF-1.4') &&
+      gisModalHtml.includes('data-testid="gis-apply-to-map-btn"') &&
+      gisModalHtml.includes('data-testid="buffer-source-layer-select"') &&
+      gisModalHtml.includes('data-testid="buffer-target-layer-select"'),
+    `32.4: Advanced 20m Buffer & Distance multi-layer GIS analysis matches exact plot count (${bufferOverlayGeom.totalMatchedCount} plots) and renders zones, highlights, distance lines, and badge onto Print Layout Canvas SVG & Vector PDF`
   );
 }
 
