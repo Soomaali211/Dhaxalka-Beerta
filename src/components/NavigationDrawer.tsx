@@ -93,7 +93,7 @@ export const NavigationDrawer: React.FC<NavigationDrawerProps> = ({
           <BrandCubeLogo size="md" />
           <div className="min-w-0">
             <div className="text-sm font-extrabold text-[#e8eef7] tracking-tight truncate">
-              Beerta &amp; Dhaxalka GIS
+              DHUL QORSHEEYE
             </div>
             <div className="text-xs text-[#a9b8d0] truncate">Khariidad · Print Layout · Kayd</div>
           </div>

@@ -1536,8 +1536,19 @@ function renderMapFrameSvg(
     analysisOverlayGeom &&
     activeAnalysisOverlay.showCountBadge !== false
   ) {
-    const badgeText = analysisOverlayGeom.summaryBadgeText;
-    const badgeW = Math.min(w - 5, Math.max(46, badgeText.length * 1.48 + 7));
+    const badgeFont: SvgFontSpec = {
+      fontSizeMm: 2.25,
+      fontFamily: 'Plus Jakarta Sans',
+      fontWeight: 800,
+    };
+    const maxBadgeW = Math.max(24, w - 5);
+    const measuredW = measureTextWidthMm(analysisOverlayGeom.summaryBadgeText, badgeFont) + 5;
+    const badgeW = Math.min(maxBadgeW, Math.max(36, measuredW));
+    const badgeText = truncateTextToWidthMm(
+      analysisOverlayGeom.summaryBadgeText,
+      badgeW - 4.4,
+      badgeFont
+    );
     const badgeH = 5.8;
     const bx = x + 2.4;
     const by = y + 2.4;

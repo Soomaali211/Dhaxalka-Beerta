@@ -3528,18 +3528,22 @@ async function runSection17CanonicalBlockAndApkSafetyTests(): Promise<void> {
   const mainTsxText = fs.readFileSync(path.resolve(process.cwd(), 'src/main.tsx'), 'utf8');
 
   assert(
-    gradleText.includes('113') &&
-      gradleText.includes('"1.6.1"') &&
+    gradleText.includes('1000') &&
+      gradleText.includes('"2.0.0"') &&
+      gradleText.includes('enableV1Signing true') &&
+      gradleText.includes('enableV2Signing true') &&
+      gradleText.includes('enableV3Signing true') &&
       manifestText.includes('android:hardwareAccelerated="true"') &&
       manifestText.includes('android:largeHeap="true"') &&
       manifestText.includes('android:windowSoftInputMode="adjustResize"') &&
       mainActivityText.includes('requestLocationPermission') &&
       mainActivityText.includes('pruneStaleExports') &&
       mainActivityText.includes('RENDERER_PRIORITY_IMPORTANT') &&
-      mainActivityText.includes('BeertaAPK/1.6.1') &&
+      mainActivityText.includes('SplashScreen.installSplashScreen') &&
+      mainActivityText.includes('BeertaAPK/2.0.0') &&
       mainTsxText.includes('ApkErrorBoundary') &&
       mainTsxText.includes('purgeStaleServiceWorkersInNativeApk'),
-    '17F: Android APK v1.6.1 (code 113) enforces hardwareAcceleration, largeHeap, runtime GPS permission, cache pruning, SW purge & ApkErrorBoundary'
+    '17F: Android APK v2.0.0 (code 1000) enforces v1/v2/v3 signing, SplashScreen, hardwareAcceleration, largeHeap, runtime GPS permission, cache pruning, SW purge & ApkErrorBoundary'
   );
 }
 
@@ -4794,7 +4798,7 @@ async function runSection23BasemapProxySvgMetricsAndSsrTests(): Promise<void> {
   );
 
   assert(
-    splashHtml.includes('Beerta &amp; Dhaxalka GIS') &&
+    splashHtml.includes('DHUL QORSHEEYE') &&
       bottomNavHtml.includes('KHARIIDAD') &&
       bottomNavHtml.includes('PRINT LAYOUT') &&
       bottomNavHtml.includes('KAYD') &&

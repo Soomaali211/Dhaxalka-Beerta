@@ -85,7 +85,7 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
           <button
             type="button"
             onClick={onOpenWelcomeSplash}
-            title="Beerta & Dhaxalka GIS"
+            title="DHUL QORSHEEYE"
             className="hidden sm:inline-flex items-center justify-center rounded-xl focus:outline-none cursor-pointer shrink-0"
           >
             <BrandCubeLogo size="sm" />

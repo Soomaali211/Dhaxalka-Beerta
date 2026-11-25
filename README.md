@@ -1,21 +1,19 @@
-# 🌿 Beerta & Dhaxalka — Nidaamka Xisaabinta Dhaxalka (Faraa'idka Shaaficiga) & GIS-ka Beeraha
+# 🌿 DHUL QORSHEEYE — Nidaamka GIS-ka Dhulka, Blocks & Plots, iyo Faraa'idka
 
-**Beerta & Dhaxalka** waa nidaam dhammaystiran oo isku dara **Xisaabinta Dhaxalka Shareecada Islaamka (Mad-habta Shaaficiga)** iyo **Naqshadaynta / Qaybinta Khariidadaha Dhulka iyo Beeraha (GIS Land Subdivision)**. Waxaa loogu talagalay in si hufan, cadaalad ah, oo leh daliillo sharci iyo khariidad rasmi ah loogu qaybiyo dhaxalka lacagta, hantida, beeraha, iyo jagooyinka (plots).
+**DHUL QORSHEEYE** waa nidaam dhammaystiran oo isku dara **Naqshadaynta / Qaybinta Khariidadaha Dhulka iyo Beeraha (GIS Land Subdivision)**, **Print Layout & GIS Analysis**, iyo **Xisaabinta Dhaxalka Shareecada Islaamka (Mad-habta Shaaficiga)**. Waxaa loogu talagalay in si hufan, cadaalad ah, oo leh daliillo sharci iyo khariidad rasmi ah loogu qaybiyo dhulka iyo jagooyinka (plots).
 
 ---
 
-## 📲 Soo Dejinta Tooska ah ee Android APK (Tag Qaybta `<> Code` — Looma Baahna Actions!)
+## 📲 Soo Dejinta Tooska ah ee Android APK
 
-Faylka Android-ka oo diyaarsan oo saxeexan (**Signed Release APK**) wuxuu **toos ugu dhex jiraa qaybta `<> Code` (bogga hore) ee GitHub-kan** (`Beerta-iyo-Dhaxalka.apk`). Uma baahnid inaad gasho *Actions*:
+Faylka Android-ka oo diyaarsan oo saxeexan (**Signed Release APK**) wuxuu ku jiraa bogga hore: **`DHUL-QORSHEEYE.apk`**.
 
-### 👉 [**RIIX HALKAN SI AAD TOOS UGA SOO DEJISATO `Beerta-iyo-Dhaxalka.apk`**](./Beerta-iyo-Dhaxalka.apk?raw=true)
-
-*(Ama taabo tab-ka **`<> Code`** ee dhanka bidix-kore ee GitHub, kadibna taabo faylka **`Beerta-iyo-Dhaxalka.apk`** → riix **Download raw file** / **View raw**).*
+### 👉 [**RIIX HALKAN SI AAD TOOS UGA SOO DEJISATO `DHUL-QORSHEEYE.apk`**](./DHUL-QORSHEEYE.apk?raw=true)
 
 ### Sida Telefoonka Android loogu Rakibo (Install):
-1. Marka uu faylka **`Beerta-iyo-Dhaxalka.apk`** kuu soo dego telefoonkaaga, taabo **Open**.
+1. Marka uu faylka **`DHUL-QORSHEEYE.apk`** kuu soo dego telefoonkaaga, taabo **Open**.
 2. Haddii telefoonku ku weydiiyo ogolaansho (*Install unknown apps*), u daar **Allow from this source**, kadibna taabo **Install**.
-3. Marka aad u baahato **Update cusub**: wax ka beddelka ku samee AI Studio, u dir GitHub, kadibna mar kale isla link-ga kore kala soo deg **`Beerta-iyo-Dhaxalka.apk`** oo taabo **Update** — kiisaskaaga iyo xogta kuugu kaydsan telefoonka ma tirmayaan.
+3. Marka aad u baahato **Update cusub**: mar kale soo deg **`DHUL-QORSHEEYE.apk`** oo taabo **Update** — kiisaskaaga iyo xogta kuugu kaydsan telefoonka ma tirmayaan.
 
 ---
 
@@ -89,7 +87,7 @@ npm run apk:build
 
 | Faylka / Gal-ka | Sharraxaadda |
 | :--- | :--- |
-| `Beerta-iyo-Dhaxalka.apk` | Faylka Android APK ee saxeexan oo diyaar u ah soo-dejin iyo rakibid toos ah |
+| `DHUL-QORSHEEYE.apk` | Faylka Android APK ee saxeexan oo diyaar u ah soo-dejin iyo rakibid toos ah |
 | `src/utils/faraidEngine.ts` | Matoorka xisaabinta dhaxalka Islaamka ee Mad-habta Shaaficiga |
 | `src/utils/gisSubdivisionEngine.ts` | Matoorka naqshadaynta Blocks/Plots iyo 3-da hab ee qaybinta dhulka |
 | `src/utils/heirColors.ts` | Nidaamka midabbada u gaarka ah dhaxle kasta |

@@ -11,12 +11,12 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['dhul-qorsheeye-logo.png', 'icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'Beerta & Dhaxalka — GIS Management',
-          short_name: 'Beerta GIS',
-          description: 'Maaree dhulka, naqshadee Blocks & Plots (GIS Online/Offline OpenStreetMap & Satellite), xisaabi dhaxalka Islaamka si sax ah oo casri ah.',
+          name: 'DHUL QORSHEEYE',
+          short_name: 'DHUL QORSHEEYE',
+          description: 'DHUL QORSHEEYE — Maaree dhulka, naqshadee Blocks & Plots (GIS Online/Offline), falanqee GIS, una daabac khariidadaha si xirfad leh.',
           theme_color: '#0B1220',
           background_color: '#060D18',
           display: 'standalone',

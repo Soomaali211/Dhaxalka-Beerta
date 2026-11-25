@@ -11,17 +11,22 @@ import android.location.LocationManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.Looper;
 import android.print.PrintAttributes;
 import android.print.PrintDocumentAdapter;
 import android.print.PrintManager;
 import android.util.Base64;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.splashscreen.SplashScreen;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -32,11 +37,16 @@ public class MainActivity extends BridgeActivity {
     private static final long EXPORT_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
 
     private BeertaAndroidBridge androidBridge;
+    private View splashOverlayView;
+    private final Handler splashHandler = new Handler(Looper.getMainLooper());
+    private boolean splashDismissed = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
         pruneStaleExports();
+        attachLaunchSplashOverlay();
 
         if (getBridge() != null && getBridge().getWebView() != null) {
             WebView webView = getBridge().getWebView();
@@ -54,7 +64,7 @@ public class MainActivity extends BridgeActivity {
             String ua = settings.getUserAgentString();
             String cleanedUa = ua != null ? ua.replace("; wv", "") : "Android";
             if (!cleanedUa.contains("BeertaAPK/")) {
-                cleanedUa = cleanedUa + " BeertaAPK/1.6.1";
+                cleanedUa = cleanedUa + " BeertaAPK/2.0.0";
             }
             settings.setUserAgentString(cleanedUa);
 
@@ -63,8 +73,43 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    private void attachLaunchSplashOverlay() {
+        try {
+            ViewGroup root = findViewById(android.R.id.content);
+            if (root == null) return;
+            splashOverlayView = LayoutInflater.from(this).inflate(R.layout.splash_overlay, root, false);
+            root.addView(splashOverlayView);
+            splashHandler.postDelayed(this::dismissLaunchSplashOverlay, 1250L);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void dismissLaunchSplashOverlay() {
+        if (splashDismissed || splashOverlayView == null) return;
+        splashDismissed = true;
+        try {
+            if (isFinishing() || isDestroyed()) return;
+            splashOverlayView.animate()
+                .alpha(0f)
+                .setDuration(280L)
+                .withEndAction(() -> {
+                    try {
+                        ViewGroup parent = (ViewGroup) splashOverlayView.getParent();
+                        if (parent != null) {
+                            parent.removeView(splashOverlayView);
+                        }
+                        splashOverlayView = null;
+                    } catch (Throwable ignored) {
+                    }
+                })
+                .start();
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public void onDestroy() {
+        splashHandler.removeCallbacksAndMessages(null);
         if (androidBridge != null) {
             androidBridge.stopNativePrecisionGps();
         }
@@ -267,7 +312,7 @@ public class MainActivity extends BridgeActivity {
 
                     String safeTitle = (jobTitle != null && !jobTitle.trim().isEmpty())
                         ? jobTitle.trim()
-                        : "Beerta_iyo_Dhaxalka_PDF";
+                        : "DHUL_QORSHEEYE_PDF";
 
                     PrintDocumentAdapter adapter = webView.createPrintDocumentAdapter(safeTitle);
                     PrintAttributes.MediaSize baseSize = "A3".equalsIgnoreCase(paperSize)

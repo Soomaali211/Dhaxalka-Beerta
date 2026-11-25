@@ -448,16 +448,37 @@ function extractSourceGeometriesUtm(
   if (!result) return out;
 
   if (layer === 'wadis') {
-    const lines = getProjectedWadiLinesUtm(state, result);
-    lines.forEach((wl) => {
-      out.polylines.push({ name: wl.name, pts: wl.lineUtm });
-      for (let i = 0; i < wl.lineUtm.length - 1; i++) {
-        out.totalLengthM += Math.hypot(
-          wl.lineUtm[i + 1][0] - wl.lineUtm[i][0],
-          wl.lineUtm[i + 1][1] - wl.lineUtm[i][1]
-        );
+    (state.wadiItems || []).forEach((w, idx) => {
+      if (w.type === 'Polygon' && w.coords.length >= 3) {
+        out.polygons.push({
+          name: w.name || `Dooxa ${idx + 1}`,
+          ring: w.coords.map((pt) => result.fwd(pt)),
+        });
+      } else if (w.coords.length >= 2) {
+        const lineUtm = w.coords.map((pt) => result.fwd(pt));
+        out.polylines.push({ name: w.name || `Dooxa ${idx + 1}`, pts: lineUtm });
+        for (let i = 0; i < lineUtm.length - 1; i++) {
+          out.totalLengthM += Math.hypot(
+            lineUtm[i + 1][0] - lineUtm[i][0],
+            lineUtm[i + 1][1] - lineUtm[i][1]
+          );
+        }
       }
     });
+    if ((state.wadiItems || []).length === 0 && state.prebuiltSubdivision?.wadiLinesLonLat) {
+      state.prebuiltSubdivision.wadiLinesLonLat.forEach((wl, idx) => {
+        if (wl.coords.length >= 2) {
+          const lineUtm = wl.coords.map((pt) => result.fwd(pt));
+          out.polylines.push({ name: wl.name || `Dooxa ${idx + 1}`, pts: lineUtm });
+          for (let i = 0; i < lineUtm.length - 1; i++) {
+            out.totalLengthM += Math.hypot(
+              lineUtm[i + 1][0] - lineUtm[i][0],
+              lineUtm[i + 1][1] - lineUtm[i][1]
+            );
+          }
+        }
+      });
+    }
   } else if (layer === 'roads') {
     (state.roadItems || []).forEach((rd, idx) => {
       if (rd.type === 'Polygon' && rd.coords.length >= 3) {
@@ -915,9 +936,37 @@ export function computeMapOverlayAnalysisGeometry(
     const selKind = overlay.selectionKind || 'all';
     const minA = Number(overlay.selectionMinAreaM2) || 0;
     const maxA = Number(overlay.selectionMaxAreaM2) || Infinity;
-    const targetKind: GisAnalysisTargetLayer =
-      selKind === 'valid_half' ? 'valid_half_plots' : selKind === 'full' ? 'plots' : 'all_plots_and_halves';
-    const candidates = extractTargetFeaturesUtm(targetKind, ctx).filter(
+    let rawTargets: ExtractedTargetFeature[];
+    if (selKind === 'other_half') {
+      const classified = classifyPrintLayoutPlotsAndHalves(result, state);
+      rawTargets = classified.otherHalfPlots
+        .filter((h) => h.rect.length >= 3)
+        .map((h) => {
+          const blockId = getHalfPlotBlockId(h);
+          return {
+            id: h.label || h.id,
+            block: blockId,
+            kindLabel: 'Half Kale',
+            ringsUtm: [h.rect],
+            centerUtm: h.centerUtm,
+            areaSqM: getHalfPlotAreaSqM(h),
+            tier: getEffectivePlotTier(
+              { id: h.plotId, block: blockId },
+              state.blockTiers,
+              state.plotTierOverrides
+            ),
+          };
+        });
+    } else {
+      const targetKind: GisAnalysisTargetLayer =
+        selKind === 'valid_half'
+          ? 'valid_half_plots'
+          : selKind === 'full'
+          ? 'plots'
+          : 'all_plots_and_halves';
+      rawTargets = extractTargetFeaturesUtm(targetKind, ctx);
+    }
+    const candidates = rawTargets.filter(
       (f) =>
         (selBlock === 'all' || f.block === selBlock) &&
         (selTier === 'all' || f.tier === selTier) &&
@@ -1743,6 +1792,13 @@ export function runGisAnalysisTool(
         return a < 50 || cp < 0.2;
       });
 
+      const geomRows = blocks.slice(0, 12).map((b) => {
+        const a = Math.abs(shoelaceArea(b.rect));
+        const pr = polygonPerimeterUtm(b.rect);
+        const cp = pr > 0 ? (4 * Math.PI * a) / (pr * pr) : 0;
+        return [b.id, `${b.rect.length}`, `${Math.round(a)}`, `${Math.round(pr)}`, cp.toFixed(2)];
+      });
+
       return {
         categoryId,
         title: 'Falanqaynta Qaabka (Geometry Analysis)',
@@ -1757,13 +1813,7 @@ export function runGisAnalysisTool(
         table: {
           title: 'Xogta Geometry ee Blocks-ka',
           headers: ['Block', 'Vertices', 'Bedka (m²)', 'Wareegga (m)', 'Compactness'],
-          rows:
-            blocks.slice(0, 12).map((b) => {
-              const a = Math.abs(shoelaceArea(b.rect));
-              const pr = polygonPerimeterUtm(b.rect);
-              const cp = pr > 0 ? (4 * Math.PI * a) / (pr * pr) : 0;
-              return [b.id, `${b.rect.length}`, `${Math.round(a)}`, `${Math.round(pr)}`, cp.toFixed(2)];
-            }) || [['—', '0', '0', '0', '0']],
+          rows: geomRows.length > 0 ? geomRows : [['—', '0', '0', '0', '0']],
         },
         warnings,
       };
@@ -1825,6 +1875,15 @@ export function runGisAnalysisTool(
       }
 
       const sumA = candidates.reduce((s, c) => s + c.areaSqM, 0);
+      const selRows = candidates
+        .slice(0, 20)
+        .map((c) => [
+          c.id,
+          c.block,
+          c.kind,
+          c.tier === 'tier_1_prime' ? 'Heer 1' : c.tier === 'tier_2_standard' ? 'Heer 2' : 'Heer 3',
+          `${Math.round(c.areaSqM)} m²`,
+        ]);
       return {
         categoryId,
         title: 'Xulashada & Shaandheynta (Spatial/Attribute Selection)',
@@ -1839,15 +1898,9 @@ export function runGisAnalysisTool(
           title: `Natiijada Xulashada (${candidates.length})`,
           headers: ['ID', 'Block', 'Nooca', 'Heerka', 'Bedka (m²)'],
           rows:
-            candidates
-              .slice(0, 20)
-              .map((c) => [
-                c.id,
-                c.block,
-                c.kind,
-                c.tier === 'tier_1_prime' ? 'Heer 1' : c.tier === 'tier_2_standard' ? 'Heer 2' : 'Heer 3',
-                `${Math.round(c.areaSqM)} m²`,
-              ]) || [['Wax shuruudahan buuxiyey lama helin', '—', '—', '—', '0']],
+            selRows.length > 0
+              ? selRows
+              : [['Wax shuruudahan buuxiyey lama helin', '—', '—', '—', '0']],
         },
         warnings,
       };
@@ -2038,6 +2091,20 @@ export function runGisAnalysisTool(
       const densityMPerHa = Math.round(totalRoadLenM / ha);
       const deadEnds = Array.from(adj.values()).filter((e) => e.length === 1).length;
 
+      const netRows = blocks.slice(0, 12).map((b) => {
+        let bestD = Infinity;
+        roadLines.forEach((rl) => {
+          const d = pointToPolylineDistanceUtm(b.centerUtm, rl.lineUtm).dist;
+          if (d < bestD) bestD = d;
+        });
+        return [
+          b.id,
+          `${b.nf}`,
+          Number.isFinite(bestD) ? `${Math.round(bestD)} m` : '—',
+          `${result?.roads?.length || 0}`,
+        ];
+      });
+
       return {
         categoryId,
         title: 'Falanqaynta Shabakadda Waddooyinka (Network Analysis)',
@@ -2055,20 +2122,7 @@ export function runGisAnalysisTool(
         table: {
           title: 'Xidhiidhka Waddooyinka ee Blocks-ka',
           headers: ['Block', 'Plots', 'Ugu Dhow Waddo (m)', 'Jidad Xuduudeed'],
-          rows:
-            blocks.slice(0, 12).map((b) => {
-              let bestD = Infinity;
-              roadLines.forEach((rl) => {
-                const d = pointToPolylineDistanceUtm(b.centerUtm, rl.lineUtm).dist;
-                if (d < bestD) bestD = d;
-              });
-              return [
-                b.id,
-                `${b.nf}`,
-                Number.isFinite(bestD) ? `${Math.round(bestD)} m` : '—',
-                `${result?.roads?.length || 0}`,
-              ];
-            }) || [['—', '0', '—', '0']],
+          rows: netRows.length > 0 ? netRows : [['—', '0', '—', '0']],
         },
         warnings,
       };

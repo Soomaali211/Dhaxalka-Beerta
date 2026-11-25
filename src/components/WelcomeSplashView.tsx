@@ -59,7 +59,7 @@ export const WelcomeSplashView: React.FC<WelcomeSplashViewProps> = ({
         <BrandCubeLogo size="lg" className="mb-6" />
 
         <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#F8FAFC]">
-          Beerta &amp; Dhaxalka GIS
+          DHUL QORSHEEYE
         </h1>
 
         <p className="mt-2 text-base sm:text-lg font-semibold text-[#34D399] tracking-wide">
