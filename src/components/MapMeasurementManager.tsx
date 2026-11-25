@@ -38,6 +38,13 @@ export interface OfficialCreateRequest {
   nonce: number;
 }
 
+export interface LayerDrawRequest {
+  geometryType: 'point' | 'line' | 'polygon';
+  layerName: string;
+  colorHex: string;
+  nonce: number;
+}
+
 interface MapMeasurementManagerProps {
   mapInstance: L.Map | null;
   isPaperMode: boolean;
@@ -52,6 +59,14 @@ interface MapMeasurementManagerProps {
     perimeterM: number;
   }) => void;
   onCancelOfficialCreate?: () => void;
+  layerDrawRequest?: LayerDrawRequest | null;
+  onCompleteLayerDraw?: (payload: {
+    geometryType: 'point' | 'line' | 'polygon';
+    layerName: string;
+    colorHex: string;
+    latLngs: [number, number][];
+  }) => void;
+  onCancelLayerDraw?: () => void;
   hideFloatingMeasureButton?: boolean;
 }
 
@@ -122,6 +137,9 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
   officialCreateRequest = null,
   onCompleteOfficialCreate,
   onCancelOfficialCreate,
+  layerDrawRequest = null,
+  onCompleteLayerDraw,
+  onCancelLayerDraw,
   hideFloatingMeasureButton = false,
 }) => {
   const [isMenuOpen, setIsMenuOpen] = useState<boolean>(false);
@@ -131,6 +149,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
   const [sessionStatus, setSessionStatus] = useState<MeasurementSessionStatus>('idle');
   const [activeMode, setActiveMode] = useState<MeasurementModeType>('manual');
   const [officialTarget, setOfficialTarget] = useState<'boundary' | 'sample_block' | null>(null);
+  const [activeLayerDraw, setActiveLayerDraw] = useState<LayerDrawRequest | null>(null);
   const [recordedPoints, setRecordedPoints] = useState<[number, number][]>([]);
   const [gpsAccuracy, setGpsAccuracy] = useState<number>(0);
   const [gpsWatchId, setGpsWatchId] = useState<number | null>(null);
@@ -138,6 +157,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
 
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
   const lastHandledNonceRef = useRef<number>(0);
+  const lastLayerDrawNonceRef = useRef<number>(0);
 
   // Trigger Official GIS Creation directly when requested from "Samee Nashqad"
   useEffect(() => {
@@ -147,6 +167,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
     lastHandledNonceRef.current = officialCreateRequest.nonce;
     setIsMenuOpen(false);
     setIsModeSelectorOpen(false);
+    setActiveLayerDraw(null);
     setSelectedTool('polygon');
     setActiveMode(officialCreateRequest.mode);
     setOfficialTarget(officialCreateRequest.target);
@@ -166,6 +187,47 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
         : 'GPS Survey waa bilaabmay — socodkaaga ayuu ka qaadayaa xuduudda (ama taabo "Qabo Barta").'
     );
   }, [officialCreateRequest, onNotify]);
+
+  // Trigger Manual Drawing GIS Layer directly when requested from Import -> Manual Drawing
+  useEffect(() => {
+    if (!layerDrawRequest || layerDrawRequest.nonce === lastLayerDrawNonceRef.current) {
+      return;
+    }
+    lastLayerDrawNonceRef.current = layerDrawRequest.nonce;
+    setIsMenuOpen(false);
+    setIsModeSelectorOpen(false);
+    setOfficialTarget(null);
+    setActiveLayerDraw(layerDrawRequest);
+    setSelectedTool(
+      layerDrawRequest.geometryType === 'point'
+        ? 'marker'
+        : layerDrawRequest.geometryType === 'line'
+        ? 'polyline'
+        : 'polygon'
+    );
+    setActiveMode('manual');
+    setRecordedPoints([]);
+    setSessionStatus('active');
+    const typeLabel =
+      layerDrawRequest.geometryType === 'point'
+        ? 'Point Drawing'
+        : layerDrawRequest.geometryType === 'line'
+        ? 'Line Drawing'
+        : 'Polygon Drawing';
+    setMeasurementTitle(
+      layerDrawRequest.layerName
+        ? `${layerDrawRequest.layerName} (${typeLabel})`
+        : typeLabel
+    );
+    onNotify(
+      typeLabel,
+      layerDrawRequest.geometryType === 'point'
+        ? 'Ku taabo khariidadda si aad u dhigto dhibcaha, kadib riix "Dhammaystir & Keydi".'
+        : layerDrawRequest.geometryType === 'line'
+        ? 'Ku taabo khariidadda si aad u sawirto xariiqda, kadib riix "Dhammaystir & Keydi".'
+        : 'Ku taabo khariidadda geesaha polygon-ka, kadib riix "Dhammaystir & Keydi".'
+    );
+  }, [layerDrawRequest, onNotify]);
 
   // Initialize Leaflet layer group for rendering measurements on map
   useEffect(() => {
@@ -187,32 +249,38 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
 
     const group = layerGroupRef.current;
 
+    const customColor = activeLayerDraw?.colorHex;
+
     if (selectedTool === 'marker') {
+      const col = customColor || '#22C55E';
       recordedPoints.forEach((pt, idx) => {
         const marker = L.circleMarker(pt, {
           radius: 8,
-          color: '#22C55E',
-          fillColor: '#10B981',
-          fillOpacity: 0.9,
+          color: '#FFFFFF',
+          fillColor: col,
+          fillOpacity: 0.95,
           weight: 2.5,
         });
-        marker.bindPopup(`<b>Marker #${idx + 1}</b><br/>Lat: ${pt[0].toFixed(5)}, Lng: ${pt[1].toFixed(5)}`);
+        const label = document.createElement('span');
+        label.textContent = `Dhibic #${idx + 1} (${pt[0].toFixed(5)}, ${pt[1].toFixed(5)})`;
+        marker.bindTooltip(label);
         group.addLayer(marker);
       });
     } else if (selectedTool === 'polyline') {
+      const col = customColor || '#3B82F6';
       if (recordedPoints.length >= 2) {
         const polyline = L.polyline(recordedPoints, {
-          color: '#3B82F6',
+          color: col,
           weight: 4,
-          opacity: 0.85,
+          opacity: 0.9,
         });
         group.addLayer(polyline);
       }
       recordedPoints.forEach((pt) => {
         const ptMarker = L.circleMarker(pt, {
           radius: 5,
-          color: '#1D4ED8',
-          fillColor: '#93C5FD',
+          color: col,
+          fillColor: '#FFFFFF',
           fillOpacity: 1,
           weight: 2,
         });
@@ -220,11 +288,12 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
       });
     } else if (selectedTool === 'polygon') {
       const strokeColor =
-        officialTarget === 'boundary'
+        customColor ||
+        (officialTarget === 'boundary'
           ? '#E31A1C'
           : officialTarget === 'sample_block'
           ? '#38BDF8'
-          : '#22C55E';
+          : '#22C55E');
       if (recordedPoints.length >= 3) {
         const polygon = L.polygon(recordedPoints, {
           color: strokeColor,
@@ -252,7 +321,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
         group.addLayer(ptMarker);
       });
     }
-  }, [recordedPoints, selectedTool, officialTarget]);
+  }, [recordedPoints, selectedTool, officialTarget, activeLayerDraw]);
 
   // Handle Map Click for Manual Mode (only when sessionStatus === 'active')
   useEffect(() => {
@@ -389,15 +458,20 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
 
   const handleCancelSession = () => {
     const wasOfficial = officialTarget !== null;
+    const wasLayerDraw = activeLayerDraw !== null;
     setSessionStatus('idle');
     setSelectedTool(null);
     setOfficialTarget(null);
+    setActiveLayerDraw(null);
     setRecordedPoints([]);
     if (layerGroupRef.current) {
       layerGroupRef.current.clearLayers();
     }
     if (wasOfficial) {
       onCancelOfficialCreate?.();
+    }
+    if (wasLayerDraw) {
+      onCancelLayerDraw?.();
     }
     onNotify('Waa La Joojiyey', 'Lama keydin xogta sawirka/cabbirka.');
   };
@@ -409,6 +483,25 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
         'Xog Kugu Filan Ma Jiraan',
         `Fadlan geli ugu yaraan ${minPts} qodob ka hor intaadan keydin.`
       );
+      return;
+    }
+
+    if (activeLayerDraw && onCompleteLayerDraw) {
+      const req = activeLayerDraw;
+      const pts = [...recordedPoints];
+      setSessionStatus('idle');
+      setSelectedTool(null);
+      setActiveLayerDraw(null);
+      setRecordedPoints([]);
+      if (layerGroupRef.current) {
+        layerGroupRef.current.clearLayers();
+      }
+      onCompleteLayerDraw({
+        geometryType: req.geometryType,
+        layerName: req.layerName,
+        colorHex: req.colorHex,
+        latLngs: pts,
+      });
       return;
     }
 
@@ -745,7 +838,7 @@ export const MapMeasurementManager: React.FC<MapMeasurementManagerProps> = ({
               className="flex-1 min-h-[38px] rounded-xl bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-lg cursor-pointer"
             >
               <Check className="w-4 h-4 stroke-[3]" />
-              <span>{officialTarget ? 'Dhammaystir & Keydi' : 'Keydi Cabbirka'}</span>
+              <span>{officialTarget || activeLayerDraw ? 'Dhammaystir & Keydi' : 'Keydi Cabbirka'}</span>
             </button>
           </div>
         </div>

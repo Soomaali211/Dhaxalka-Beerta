@@ -17,6 +17,7 @@ import {
   MapFrameExtent,
   MetadataElement,
   NorthArrowElement,
+  PdfExportQualityOptions,
   PrintLayoutDocument,
   ScaleBarElement,
   ShapeElement,
@@ -33,13 +34,20 @@ import {
 } from './boundaryDisplayClipper';
 import { hydrateCaseSubdivisionSnapshot } from './caseManagementEngine';
 import { computeLandSubdivision } from './landSubdivisionEngine';
-import { buildMultiPagePdfBytes, dataUrlToUint8Array, PdfRasterPageInput } from './pdfBinaryWriter';
+import {
+  buildMultiPagePdfBytes,
+  buildVectorMultiPagePdfBytes,
+  dataUrlToUint8Array,
+  PdfRasterPageInput,
+  PdfVectorPageInput,
+} from './pdfBinaryWriter';
 import {
   computeScaleBarMetrics,
   getPageDimensionsMm,
   normalizeMapLayers,
   syncLegendEntriesWithMap,
 } from './printLayoutStorage';
+import { svgStringToPdfPageData } from './svgToPdfVector';
 import { computeUnifiedFarmMetrics } from './unifiedMetrics';
 
 export interface PrintLayoutRenderContext {
@@ -2082,51 +2090,67 @@ async function svgStringToRasterDataUrl(
   widthMm: number,
   heightMm: number,
   mimeType: 'image/png' | 'image/jpeg',
-  targetDpi = 210
+  targetDpi = 300,
+  maxCanvasPx = 4200,
+  jpegQuality = 0.96
 ): Promise<{ dataUrl: string; pixelWidth: number; pixelHeight: number }> {
-  // Compute high-resolution pixel size capped at 2600px on long side for mobile RAM safety
-  let pixelWidth = Math.round((widthMm / 25.4) * targetDpi);
-  let pixelHeight = Math.round((heightMm / 25.4) * targetDpi);
-  const maxDim = Math.max(pixelWidth, pixelHeight);
-  if (maxDim > 2600) {
-    const ratio = 2600 / maxDim;
-    pixelWidth = Math.round(pixelWidth * ratio);
-    pixelHeight = Math.round(pixelHeight * ratio);
-  }
-  pixelWidth = Math.max(400, pixelWidth);
-  pixelHeight = Math.max(400, pixelHeight);
+  const renderAtLimit = async (capPx: number) => {
+    let pixelWidth = Math.round((widthMm / 25.4) * targetDpi);
+    let pixelHeight = Math.round((heightMm / 25.4) * targetDpi);
+    const maxDim = Math.max(pixelWidth, pixelHeight);
+    if (maxDim > capPx) {
+      const ratio = capPx / maxDim;
+      pixelWidth = Math.round(pixelWidth * ratio);
+      pixelHeight = Math.round(pixelHeight * ratio);
+    }
+    pixelWidth = Math.max(400, pixelWidth);
+    pixelHeight = Math.max(400, pixelHeight);
 
-  const canvas = document.createElement('canvas');
-  canvas.width = pixelWidth;
-  canvas.height = pixelHeight;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    throw new Error('Canvas 2D context is unavailable.');
-  }
+    const canvas = document.createElement('canvas');
+    canvas.width = pixelWidth;
+    canvas.height = pixelHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Canvas 2D context is unavailable.');
+    }
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, pixelWidth, pixelHeight);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, pixelWidth, pixelHeight);
 
-  const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
-  const svgUrl = URL.createObjectURL(svgBlob);
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const svgUrl = URL.createObjectURL(svgBlob);
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, pixelWidth, pixelHeight);
+          resolve();
+        };
+        img.onerror = () => reject(new Error('Failed to rasterize SVG layout.'));
+        img.src = svgUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(svgUrl);
+    }
+
+    const quality = mimeType === 'image/jpeg' ? jpegQuality : undefined;
+    const dataUrl = canvas.toDataURL(mimeType, quality);
+    if (!dataUrl || dataUrl === 'data:,') {
+      throw new Error('Canvas output exceeded device memory limit.');
+    }
+    return { dataUrl, pixelWidth, pixelHeight };
+  };
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        ctx.drawImage(img, 0, 0, pixelWidth, pixelHeight);
-        resolve();
-      };
-      img.onerror = () => reject(new Error('Failed to rasterize SVG layout.'));
-      img.src = svgUrl;
-    });
-  } finally {
-    URL.revokeObjectURL(svgUrl);
+    return await renderAtLimit(maxCanvasPx);
+  } catch (err) {
+    // Graceful mobile WebView fallback if 600 DPI exceeds device texture budget
+    if (maxCanvasPx > 3600) {
+      return await renderAtLimit(3600);
+    }
+    throw err;
   }
-
-  const quality = mimeType === 'image/jpeg' ? 0.92 : undefined;
-  const dataUrl = canvas.toDataURL(mimeType, quality);
-  return { dataUrl, pixelWidth, pixelHeight };
 }
 
 export async function exportPrintLayoutSvg(
@@ -2169,7 +2193,7 @@ export async function exportPrintLayoutRaster(
   );
 
   const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-  const { dataUrl } = await svgStringToRasterDataUrl(svgStr, widthMm, heightMm, mime, 220);
+  const { dataUrl } = await svgStringToRasterDataUrl(svgStr, widthMm, heightMm, mime, 300, 3800, 0.95);
 
   const res = await fetch(dataUrl);
   const blob = await res.blob();
@@ -2178,13 +2202,35 @@ export async function exportPrintLayoutRaster(
   return filename;
 }
 
-export async function exportPrintLayoutPdf(
+export async function buildPrintLayoutPdfBytes(
   doc: PrintLayoutDocument,
-  context: PrintLayoutRenderContext
-): Promise<string> {
-  const tileCache = await preloadBasemapTilesForDocument(doc, context);
+  context: PrintLayoutRenderContext,
+  options: PdfExportQualityOptions = { mode: 'vector', dpi: 300 }
+): Promise<Uint8Array> {
+  const tileCache =
+    typeof window !== 'undefined'
+      ? await preloadBasemapTilesForDocument(doc, context)
+      : context.tileDataUrlCache || {};
   const { widthMm, heightMm } = getPageDimensionsMm(doc.pageConfig);
+  const dpi: 300 | 600 = options.dpi === 600 ? 600 : 300;
+  const mode = options.mode === 'raster' ? 'raster' : 'vector';
 
+  if (mode === 'vector') {
+    const vectorPages: PdfVectorPageInput[] = [];
+    for (const page of doc.pages) {
+      const svgStr = buildPageSvgString(
+        doc,
+        page.id,
+        { ...context, tileDataUrlCache: tileCache },
+        { includeEditorGuides: false, allowDirectTileUrls: false }
+      );
+      const vectorData = await svgStringToPdfPageData(svgStr, widthMm, heightMm, { dpi });
+      vectorPages.push(vectorData);
+    }
+    return buildVectorMultiPagePdfBytes(vectorPages);
+  }
+
+  const maxCap = dpi === 600 ? 7200 : 4200;
   const pagesToEncode: PdfRasterPageInput[] = [];
   for (const page of doc.pages) {
     const svgStr = buildPageSvgString(
@@ -2198,7 +2244,9 @@ export async function exportPrintLayoutPdf(
       widthMm,
       heightMm,
       'image/jpeg',
-      200
+      dpi,
+      maxCap,
+      0.96
     );
     pagesToEncode.push({
       widthMm,
@@ -2209,7 +2257,15 @@ export async function exportPrintLayoutPdf(
     });
   }
 
-  const pdfBytes = buildMultiPagePdfBytes(pagesToEncode);
+  return buildMultiPagePdfBytes(pagesToEncode);
+}
+
+export async function exportPrintLayoutPdf(
+  doc: PrintLayoutDocument,
+  context: PrintLayoutRenderContext,
+  options: PdfExportQualityOptions = { mode: 'vector', dpi: 300 }
+): Promise<string> {
+  const pdfBytes = await buildPrintLayoutPdfBytes(doc, context, options);
   const pdfBlob = new Blob([pdfBytes.slice().buffer], { type: 'application/pdf' });
   const filename = sanitizeExportFilename(doc.name, 'pdf');
   triggerBlobDownload(pdfBlob, filename);

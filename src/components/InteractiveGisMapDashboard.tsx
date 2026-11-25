@@ -74,6 +74,7 @@ import {
 import { CartographicPdfDocMode } from './FarmCartographicPdfModal';
 import { NashqadFabAndModals, NashqadSummaryCard } from './NashqadFabAndModals';
 import {
+  LayerDrawRequest,
   MapMeasurementManager,
   OfficialCreateRequest,
   SavedMeasurement,
@@ -83,6 +84,7 @@ import { ProjectManagementModal } from './ProjectManagementModal';
 import {
   SampleBlockAxisAlignOptions,
   alignAllBlocksToSampleBlock,
+  buildManualDrawnExtraOverlayLayer,
   inspectSampleBlockMetricsFromGeoJson,
   runSameeNashqadWorkflow,
 } from '../utils/nashqadWorkflowEngine';
@@ -112,6 +114,12 @@ import {
   isPointInBoundaryContextUtm,
   resolveOfficialBoundaryContext,
 } from '../utils/boundaryDisplayClipper';
+import { isCaseVisibleOnMap } from '../utils/caseManagementEngine';
+import {
+  CoVisibleProjectOverlay,
+  computeCoVisibleProjectOverlays,
+  getVisibleOnMapCases,
+} from '../utils/multiProjectMapEngine';
 
 export type BasemapMode =
   | 'google_satellite'
@@ -168,6 +176,7 @@ interface InteractiveGisMapDashboardProps {
   selectedTargetScope: string;
   onSelectTargetScope: (scope: string) => void;
   onSelectSavedCase: (sc: SavedInheritanceCase) => void;
+  onToggleProjectMapVisibility?: (projectId: string, nextVisible?: boolean) => void;
   onCreateProject?: (params: {
     caseName: string;
     description?: string;
@@ -382,6 +391,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   savedCases,
   onSelectTargetScope,
   onSelectSavedCase,
+  onToggleProjectMapVisibility,
   onCreateProject,
   onUpdateSubdivisionState,
   onOpenCartographicPdfModal,
@@ -494,6 +504,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   const [isNashqadReportOpen, setIsNashqadReportOpen] = useState<boolean>(false);
   const [officialCreateRequest, setOfficialCreateRequest] =
     useState<OfficialCreateRequest | null>(null);
+  const [layerDrawRequest, setLayerDrawRequest] =
+    useState<LayerDrawRequest | null>(null);
   const [isSpecialRoadsOpen, setIsSpecialRoadsOpen] = useState<boolean>(false);
   const [isProjectManagementOpen, setIsProjectManagementOpen] = useState<boolean>(false);
 
@@ -650,18 +662,47 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     ]
   );
 
+  // Storage-managed per-design & multi-design visibility state for Khariidad
+  const isActiveCaseVisibleOnMap = useMemo(() => {
+    const resolvedActive =
+      activeCase || savedCases.find((c) => c.id === activeCaseId) || null;
+    return resolvedActive ? isCaseVisibleOnMap(resolvedActive, activeCaseId) : true;
+  }, [activeCase, activeCaseId, savedCases]);
+
+  const coVisibleOverlays = useMemo<CoVisibleProjectOverlay[]>(
+    () => computeCoVisibleProjectOverlays({ savedCases, activeCaseId }),
+    [savedCases, activeCaseId]
+  );
+
+  const visibleOnMapCasesCount = useMemo(
+    () => getVisibleOnMapCases(savedCases, activeCaseId).length,
+    [savedCases, activeCaseId]
+  );
+
+  const visibleCasesSig = useMemo(
+    () =>
+      savedCases
+        .filter((c) => isCaseVisibleOnMap(c, activeCaseId))
+        .map((c) => c.id)
+        .sort()
+        .join('|'),
+    [savedCases, activeCaseId]
+  );
+
   // Keep latest manual interaction tool in a ref so Leaflet polygon click listeners never go stale
   const interactionStateRef = useRef({
     activeMapTool,
     targetManualTier,
     subdivisionResult,
     onUpdateSubdivisionState,
+    onSelectSavedCase,
   });
   interactionStateRef.current = {
     activeMapTool,
     targetManualTier,
     subdivisionResult,
     onUpdateSubdivisionState,
+    onSelectSavedCase,
   };
 
   const activeSampleAlignment = useMemo(
@@ -1763,10 +1804,11 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     if (!map || !overlayGroup) return;
 
     overlayGroup.clearLayers();
+    const allBoundsLatLngs: [number, number][] = [];
+    const isPaper = basemapMode === 'paper_pdf';
 
-    if (!currentHasMap || !subdivisionResult) {
+    if (isActiveCaseVisibleOnMap && (!currentHasMap || !subdivisionResult)) {
       // Render standalone partial layers (extra overlays, wadis, roads, special areas, sample blocks) when no boundary subdivision exists yet
-      const partialBounds: [number, number][] = [];
       const toValidLatLngs = (coords: Point2D[]): [number, number][] =>
         coords
           .filter(
@@ -1782,7 +1824,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         subdivisionState.sampleCandidates.forEach((sc) => {
           const ll = toValidLatLngs(sc.ring);
           if (ll.length >= 3) {
-            ll.forEach((p) => partialBounds.push(p));
+            ll.forEach((p) => allBoundsLatLngs.push(p));
             L.polygon(ll, {
               color: '#D97706',
               weight: 2.2,
@@ -1800,7 +1842,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         (subdivisionState.wadiItems || []).forEach((wi) => {
           const ll = toValidLatLngs(wi.coords);
           if (ll.length >= 2) {
-            ll.forEach((p) => partialBounds.push(p));
+            ll.forEach((p) => allBoundsLatLngs.push(p));
             if (wi.type === 'Polygon' && ll.length >= 3) {
               L.polygon(ll, {
                 color: '#3CE7F7',
@@ -1823,7 +1865,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         (subdivisionState.roadItems || []).forEach((ri) => {
           const ll = toValidLatLngs(ri.coords);
           if (ll.length >= 2) {
-            ll.forEach((p) => partialBounds.push(p));
+            ll.forEach((p) => allBoundsLatLngs.push(p));
             L.polyline(ll, { color: '#F59E0B', weight: 3.2 })
               .bindTooltip(makeSafeTooltipEl(ri.name), { className: 'gis-plot-tooltip' })
               .addTo(overlayGroup);
@@ -1835,7 +1877,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         (subdivisionState.specialAreaItems || []).forEach((sa) => {
           const ll = toValidLatLngs(sa.coords);
           if (ll.length >= 3) {
-            ll.forEach((p) => partialBounds.push(p));
+            ll.forEach((p) => allBoundsLatLngs.push(p));
             L.polygon(ll, {
               color: '#7C3AED',
               weight: 2.2,
@@ -1854,7 +1896,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           exLayer.polygonsLonLat.forEach((polyItem) => {
             const ll = toValidLatLngs(polyItem.ring);
             if (ll.length >= 3) {
-              ll.forEach((p) => partialBounds.push(p));
+              ll.forEach((p) => allBoundsLatLngs.push(p));
               L.polygon(ll, {
                 color: exLayer.colorHex,
                 weight: 2,
@@ -1870,7 +1912,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           exLayer.linesLonLat.forEach((lineItem) => {
             const ll = toValidLatLngs(lineItem.coords);
             if (ll.length >= 2) {
-              ll.forEach((p) => partialBounds.push(p));
+              ll.forEach((p) => allBoundsLatLngs.push(p));
               L.polyline(ll, { color: exLayer.colorHex, weight: 2.6 })
                 .bindTooltip(makeSafeTooltipEl(lineItem.label || exLayer.name), {
                   className: 'gis-plot-tooltip',
@@ -1881,7 +1923,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           exLayer.pointsLonLat.forEach((ptItem) => {
             const [lon, lat] = ptItem.coord;
             if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-              partialBounds.push([lat, lon]);
+              allBoundsLatLngs.push([lat, lon]);
               L.circleMarker([lat, lon], {
                 radius: 5.5,
                 color: '#FFFFFF',
@@ -1897,24 +1939,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           });
         });
       }
-
-      const partialSig = `partial::${activeCaseIdRef.current || ''}::${subdivisionState.sampleCandidates.length}::${subdivisionState.wadiItems?.length || 0}::${subdivisionState.roadItems?.length || 0}::${subdivisionState.specialAreaItems?.length || 0}::${subdivisionState.extraOverlayLayers?.length || 0}`;
-      if (partialBounds.length >= 1 && lastFittedSignatureRef.current !== partialSig) {
-        lastFittedSignatureRef.current = partialSig;
-        if (partialBounds.length === 1) {
-          map.flyTo(partialBounds[0], 17, { duration: 0.4 });
-        } else {
-          const b = L.latLngBounds(partialBounds);
-          if (b.isValid()) {
-            map.fitBounds(b, { padding: [36, 36], maxZoom: 18 });
-          }
-        }
-      }
-      return;
     }
 
-    const allBoundsLatLngs: [number, number][] = [];
-    const isPaper = basemapMode === 'paper_pdf';
+    if (isActiveCaseVisibleOnMap && currentHasMap && subdivisionResult) {
     const placedBadgePts: L.Point[] = [];
 
     const canPlaceBadgeAt = (lat: number, lon: number, minDistPx: number): boolean => {
@@ -2741,15 +2768,28 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       }
       subdivisionState.extraOverlayLayers.forEach((exLayer) => {
         if (hiddenExtraLayerIds[exLayer.id]) return;
+        const skipClip = Boolean(exLayer.skipBoundaryClip);
 
         exLayer.polygonsLonLat.forEach((polyItem) => {
-          const clippedLatLngs = clipLonLatPolyToLatLngs(polyItem.ring);
-          if (clippedLatLngs.length === 0) return;
-          clippedLatLngs.forEach((ringLl) =>
+          const ringsLatLng: [number, number][][] = skipClip
+            ? [
+                polyItem.ring
+                  .filter(
+                    (pt) =>
+                      Number.isFinite(pt[0]) &&
+                      Number.isFinite(pt[1]) &&
+                      Math.abs(pt[1]) <= 90 &&
+                      Math.abs(pt[0]) <= 180
+                  )
+                  .map(([lon, lat]) => [lat, lon] as [number, number]),
+              ].filter((r) => r.length >= 3)
+            : clipLonLatPolyToLatLngs(polyItem.ring);
+          if (ringsLatLng.length === 0) return;
+          ringsLatLng.forEach((ringLl) =>
             ringLl.forEach((ll) => allBoundsLatLngs.push(ll))
           );
 
-          L.polygon(clippedLatLngs.length === 1 ? clippedLatLngs[0] : clippedLatLngs, {
+          L.polygon(ringsLatLng.length === 1 ? ringsLatLng[0] : ringsLatLng, {
             color: exLayer.colorHex,
             weight: 2,
             opacity: 0.9,
@@ -2770,8 +2810,20 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         });
 
         exLayer.linesLonLat.forEach((lineItem) => {
-          const clippedSegs = clipLonLatLineToLatLngs(lineItem.coords);
-          clippedSegs.forEach((latLngs) => {
+          const lineSegs: [number, number][][] = skipClip
+            ? [
+                lineItem.coords
+                  .filter(
+                    (pt) =>
+                      Number.isFinite(pt[0]) &&
+                      Number.isFinite(pt[1]) &&
+                      Math.abs(pt[1]) <= 90 &&
+                      Math.abs(pt[0]) <= 180
+                  )
+                  .map(([lon, lat]) => [lat, lon] as [number, number]),
+              ].filter((s) => s.length >= 2)
+            : clipLonLatLineToLatLngs(lineItem.coords);
+          lineSegs.forEach((latLngs) => {
             latLngs.forEach((ll) => allBoundsLatLngs.push(ll));
             L.polyline(latLngs, {
               color: exLayer.colorHex,
@@ -2793,7 +2845,15 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
         exLayer.pointsLonLat.forEach((ptItem) => {
           const [lon, lat] = ptItem.coord;
-          if (!isLonLatPointVisible(lon, lat)) return;
+          if (!skipClip && !isLonLatPointVisible(lon, lat)) return;
+          if (
+            !Number.isFinite(lat) ||
+            !Number.isFinite(lon) ||
+            Math.abs(lat) > 90 ||
+            Math.abs(lon) > 180
+          ) {
+            return;
+          }
           allBoundsLatLngs.push([lat, lon]);
 
           L.circleMarker([lat, lon], {
@@ -2887,28 +2947,326 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     layerOrder.forEach((key) => {
       layerRenderDispatch[key]?.();
     });
+    }
 
-    // Fit map bounds automatically when geometry source changes
-    const fitSignature = `${activeCaseIdRef.current || ''}::${subdivisionState.boundaryFileName}::${
-      subdivisionState.prebuiltSubdivision?.sourceFileName || ''
-    }::${subdivisionState.selectedBoundaryIndex}::${subdivisionState.selectedSampleIndex}::${
+    // 5. CO-VISIBLE SECONDARY PROJECTS SELECTED IN STORAGE (`Kayd`)
+    if (coVisibleOverlays.length > 0) {
+      const openCoVisiblePopup = (
+        latLng: L.LatLng,
+        ov: CoVisibleProjectOverlay,
+        featureTitle: string,
+        subText: string
+      ) => {
+        const box = document.createElement('div');
+        box.className = 'text-xs space-y-1.5 min-w-[170px]';
+        const badge = document.createElement('div');
+        badge.className = 'text-[10px] font-extrabold uppercase tracking-wide';
+        badge.style.color = ov.accentColor;
+        badge.textContent = `${ov.caseName} (${ov.referenceNumber})`;
+        const title = document.createElement('div');
+        title.className = 'font-bold text-slate-900';
+        title.textContent = featureTitle;
+        const sub = document.createElement('div');
+        sub.className = 'text-[11px] text-slate-600';
+        sub.textContent = subText;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className =
+          'w-full mt-1 px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer';
+        btn.textContent = 'Fur si aad wax uga beddesho';
+        btn.onclick = () => {
+          map.closePopup();
+          interactionStateRef.current.onSelectSavedCase?.(ov.caseRecord);
+        };
+        box.appendChild(badge);
+        box.appendChild(title);
+        box.appendChild(sub);
+        box.appendChild(btn);
+        L.popup().setLatLng(latLng).setContent(box).openOn(map);
+      };
+
+      coVisibleOverlays.forEach((ov) => {
+        ov.boundsLatLngs.forEach((ll) => allBoundsLatLngs.push(ll));
+
+        const isCadGround = isPaper || basemapMode === 'offline_vector';
+        if (isCadGround && layersVisible.boundary && ov.boundaryRingsLatLng.length > 0) {
+          ov.boundaryRingsLatLng.forEach((ringLl) => {
+            if (ringLl.length >= 3) {
+              L.polygon(ringLl, {
+                stroke: false,
+                fill: true,
+                fillColor: '#E2E8F0',
+                fillOpacity: isPaper ? 0.72 : 0.16,
+                interactive: false,
+              }).addTo(overlayGroup);
+            }
+          });
+        }
+
+        if (layersVisible.plots) {
+          ov.plots.forEach((p) => {
+            const geom = p.latLngPolygons.length === 1 ? p.latLngPolygons[0] : p.latLngPolygons;
+            const fill = p.isValidHalf ? '#CCFBF1' : ov.accentColor;
+            const poly = L.polygon(geom, {
+              color: isPaper ? '#1E293B' : ov.accentColor,
+              weight: 1.0,
+              opacity: 0.9,
+              fillColor: fill,
+              fillOpacity: p.isValidHalf
+                ? 0.75
+                : Math.max(0.12, Math.min(0.6, 0.35 * plotOpacityScale)),
+            });
+            poly.bindTooltip(
+              makeSafeTooltipEl(
+                `${ov.caseName} · ${p.id}${p.areaSqM ? ` · ${p.areaSqM} m²` : ''}`
+              ),
+              { direction: 'top', className: 'gis-plot-tooltip', sticky: true }
+            );
+            poly.on('click', (ev) => {
+              openCoVisiblePopup(
+                ev.latlng,
+                ov,
+                `Plot ${p.id}`,
+                p.areaSqM ? `Bedka: ${p.areaSqM.toLocaleString()} m²` : 'Nashqad wada muuqata'
+              );
+            });
+            poly.addTo(overlayGroup);
+          });
+
+          if (showHalfPlots) {
+            ov.remainderHalfPlots.forEach((h) => {
+              const geom = h.latLngPolygons.length === 1 ? h.latLngPolygons[0] : h.latLngPolygons;
+              L.polygon(geom, {
+                color: '#DC2626',
+                weight: 0.9,
+                fillColor: '#FECACA',
+                fillOpacity: 0.65,
+                interactive: false,
+              }).addTo(overlayGroup);
+            });
+            ov.countedHalfPlots.forEach((h) => {
+              const geom = h.latLngPolygons.length === 1 ? h.latLngPolygons[0] : h.latLngPolygons;
+              L.polygon(geom, {
+                color: '#0F766E',
+                weight: 1.15,
+                fillColor: '#CCFBF1',
+                fillOpacity: 0.8,
+              })
+                .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${h.label}`), {
+                  className: 'gis-plot-tooltip',
+                  sticky: true,
+                })
+                .addTo(overlayGroup);
+            });
+          }
+        }
+
+        if (layersVisible.blocks) {
+          ov.blocks.forEach((b) => {
+            const geom = b.latLngPolygons.length === 1 ? b.latLngPolygons[0] : b.latLngPolygons;
+            L.polygon(geom, {
+              color: ov.accentColor,
+              weight: 1.7,
+              dashArray: b.isComplete === false ? '5 4' : undefined,
+              opacity: 0.92,
+              fill: !layersVisible.plots,
+              fillColor: ov.accentColor,
+              fillOpacity: layersVisible.plots ? 0 : 0.25,
+              interactive: !layersVisible.plots,
+            }).addTo(overlayGroup);
+          });
+          ov.sampleBlocks.forEach((sb) => {
+            const geom = sb.latLngPolygons.length === 1 ? sb.latLngPolygons[0] : sb.latLngPolygons;
+            L.polygon(geom, {
+              color: ov.accentColor,
+              weight: 2,
+              dashArray: '6 4',
+              fillColor: ov.accentColor,
+              fillOpacity: 0.14,
+            })
+              .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${sb.label}`), {
+                className: 'gis-plot-tooltip',
+              })
+              .addTo(overlayGroup);
+          });
+        }
+
+        if (layersVisible.roads) {
+          ov.internalRoads.forEach((rd) => {
+            const geom = rd.latLngPolygons.length === 1 ? rd.latLngPolygons[0] : rd.latLngPolygons;
+            L.polygon(geom, {
+              color: rd.isSpecial ? ov.accentColor : '#94A3B8',
+              weight: rd.isSpecial ? 1.3 : 0.7,
+              fillColor: rd.isSpecial ? '#FED7AA' : '#E2E8F0',
+              fillOpacity: 0.28,
+              interactive: false,
+            }).addTo(overlayGroup);
+          });
+          ov.wadiPolygons.forEach((wp) => {
+            const geom = wp.latLngPolygons.length === 1 ? wp.latLngPolygons[0] : wp.latLngPolygons;
+            L.polygon(geom, {
+              color: '#3CE7F7',
+              weight: 2,
+              fillColor: '#3CE7F7',
+              fillOpacity: 0.2,
+            })
+              .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${wp.label}`), {
+                className: 'gis-plot-tooltip',
+              })
+              .addTo(overlayGroup);
+          });
+          ov.wadiLines.forEach((wl) => {
+            wl.latLngLines.forEach((seg) => {
+              L.polyline(seg, { color: '#3CE7F7', weight: 2.4, opacity: 0.9 }).addTo(overlayGroup);
+            });
+          });
+        }
+
+        if (layersVisible.cityRoad) {
+          ov.cityRoadLines.forEach((cr) => {
+            cr.latLngLines.forEach((seg) => {
+              L.polyline(seg, { color: '#F59E0B', weight: 3, opacity: 0.85 })
+                .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${cr.label}`), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            });
+          });
+        }
+
+        if (layersVisible.specialAreas) {
+          ov.specialAreas.forEach((sa) => {
+            const geom = sa.latLngPolygons.length === 1 ? sa.latLngPolygons[0] : sa.latLngPolygons;
+            L.polygon(geom, {
+              color: '#7C3AED',
+              weight: 2,
+              fillColor: '#7C3AED',
+              fillOpacity: 0.16,
+            })
+              .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · Aag: ${sa.label}`), {
+                className: 'gis-plot-tooltip',
+              })
+              .addTo(overlayGroup);
+          });
+        }
+
+        if (layersVisible.extraLayers) {
+          ov.extraLayers.forEach((ex) => {
+            ex.polygons.forEach((pItem) => {
+              const geom =
+                pItem.latLngPolygons.length === 1 ? pItem.latLngPolygons[0] : pItem.latLngPolygons;
+              L.polygon(geom, {
+                color: ex.colorHex,
+                weight: 1.8,
+                fillColor: ex.colorHex,
+                fillOpacity: 0.18,
+              })
+                .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${pItem.label}`), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            });
+            ex.lines.forEach((lItem) => {
+              lItem.latLngLines.forEach((seg) => {
+                L.polyline(seg, { color: ex.colorHex, weight: 2.3 })
+                  .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${lItem.label}`), {
+                    className: 'gis-plot-tooltip',
+                  })
+                  .addTo(overlayGroup);
+              });
+            });
+            ex.points.forEach((ptItem) => {
+              L.circleMarker(ptItem.latLng, {
+                radius: 5,
+                color: '#FFFFFF',
+                weight: 1.6,
+                fillColor: ex.colorHex,
+                fillOpacity: 0.95,
+              })
+                .bindTooltip(makeSafeTooltipEl(`${ov.caseName} · ${ptItem.label}`), {
+                  className: 'gis-plot-tooltip',
+                })
+                .addTo(overlayGroup);
+            });
+          });
+        }
+
+        if (layersVisible.boundary && ov.boundaryRingsLatLng.length > 0) {
+          ov.boundaryRingsLatLng.forEach((ringLl) => {
+            if (ringLl.length >= 3) {
+              const bPoly = L.polygon(ringLl, {
+                color: ov.accentColor,
+                weight: 2.6,
+                dashArray: '8 4',
+                opacity: 0.95,
+                fill: false,
+              });
+              bPoly.bindTooltip(
+                makeSafeTooltipEl(`${ov.caseName} (${ov.referenceNumber})`),
+                { className: 'gis-plot-tooltip', sticky: true }
+              );
+              bPoly.addTo(overlayGroup);
+            }
+          });
+        }
+
+        if (ov.centerLatLng) {
+          const tagEl = document.createElement('div');
+          tagEl.className =
+            '-translate-x-1/2 -translate-y-1/2 px-2 py-0.5 rounded-lg bg-[#060d18]/90 text-[10px] font-extrabold text-[#f8fafc] whitespace-nowrap shadow-lg cursor-pointer';
+          tagEl.style.border = `1.5px solid ${ov.accentColor}`;
+          tagEl.textContent = ov.caseName;
+          const badgeIcon = L.divIcon({
+            className: 'gis-block-label-icon',
+            html: tagEl,
+            iconSize: [0, 0],
+          });
+          const badgeMarker = L.marker(ov.centerLatLng, { icon: badgeIcon });
+          badgeMarker.on('click', (ev) => {
+            openCoVisiblePopup(
+              ev.latlng,
+              ov,
+              ov.caseName,
+              `${ov.blocks.length} Blocks · ${ov.plots.length} Plots`
+            );
+          });
+          badgeMarker.addTo(overlayGroup);
+        }
+      });
+    }
+
+    // Fit map bounds automatically across all visible projects
+    const fitSignature = `${visibleCasesSig}::${activeCaseIdRef.current || ''}::${
+      isActiveCaseVisibleOnMap ? subdivisionState.boundaryFileName : 'hidden'
+    }::${isActiveCaseVisibleOnMap ? subdivisionState.prebuiltSubdivision?.sourceFileName || '' : ''}::${
+      subdivisionState.selectedBoundaryIndex
+    }::${subdivisionState.selectedSampleIndex}::${
       subdivisionState.specialAreaFileName || ''
-    }::${enrichedPlots.length}::${subdivisionState.extraOverlayLayers?.length || 0}`;
+    }::${isActiveCaseVisibleOnMap ? enrichedPlots.length : 0}::${
+      isActiveCaseVisibleOnMap ? subdivisionState.extraOverlayLayers?.length || 0 : 0
+    }::${coVisibleOverlays.length}`;
 
-    if (allBoundsLatLngs.length >= 3) {
+    if (allBoundsLatLngs.length >= 1) {
       if (hasRestoredSavedCameraRef.current && lastFittedSignatureRef.current === '') {
         // Preserves user's exact pan/zoom view when returning to the app without overriding it
         lastFittedSignatureRef.current = fitSignature;
       } else if (lastFittedSignatureRef.current !== fitSignature) {
         lastFittedSignatureRef.current = fitSignature;
-        const bounds = L.latLngBounds(allBoundsLatLngs);
-        if (bounds.isValid()) {
-          map.fitBounds(bounds, { padding: [36, 36], maxZoom: 18 });
+        if (allBoundsLatLngs.length === 1) {
+          map.flyTo(allBoundsLatLngs[0], 17, { duration: 0.4 });
+        } else {
+          const bounds = L.latLngBounds(allBoundsLatLngs);
+          if (bounds.isValid()) {
+            map.fitBounds(bounds, { padding: [36, 36], maxZoom: 18 });
+          }
         }
       }
     }
   }, [
     currentHasMap,
+    isActiveCaseVisibleOnMap,
+    coVisibleOverlays,
+    visibleCasesSig,
     subdivisionResult,
     boundaryClipCtx,
     subdivisionState.boundaryFileName,
@@ -2941,6 +3299,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     activeSampleAlignment,
     showBlockLabels,
     showPlotLabels,
+    showHalfPlots,
     plotOpacityScale,
     layerOrder,
   ]);
@@ -2975,10 +3334,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
     (
       targetKey: string
     ): { pts: [number, number][]; labelSomali: string } => {
-      if (!subdivisionResult || !currentHasMap) {
-        return { pts: [], labelSomali: 'Lakabka Firfircoon' };
-      }
-
       const pushLonLatRing = (ringLonLat: Point2D[], out: [number, number][]) => {
         for (const [lon, lat] of ringLonLat) {
           if (
@@ -2991,6 +3346,22 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           }
         }
       };
+
+      if (targetKey.startsWith('extra:')) {
+        const exId = targetKey.slice(6);
+        const ex = (subdivisionState.extraOverlayLayers || []).find((l) => l.id === exId);
+        const pts: [number, number][] = [];
+        if (ex) {
+          ex.polygonsLonLat.forEach((r) => pushLonLatRing(r.ring, pts));
+          ex.linesLonLat.forEach((ln) => pushLonLatRing(ln.coords, pts));
+          ex.pointsLonLat.forEach((ptItem) => pushLonLatRing([ptItem.coord], pts));
+          return { pts, labelSomali: ex.name };
+        }
+      }
+
+      if (!subdivisionResult || !currentHasMap) {
+        return { pts: [], labelSomali: 'Lakabka Firfircoon' };
+      }
 
       if (targetKey === 'selected_features') {
         const pts: [number, number][] = [];
@@ -3084,55 +3455,62 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         }
       }
 
-      // Default: 'all_visible' -> exact extent of all currently active/checked layers
+      // Default: 'all_visible' -> exact extent of all currently active/checked layers across all visible designs
       const pts: [number, number][] = [];
-      if (layersVisible.plots && visiblePlots.length > 0) {
-        visiblePlots.forEach((p) => p.latLngRing.forEach((ll) => pts.push(ll)));
-      }
-      if (layersVisible.blocks) {
-        subdivisionResult.blocks.forEach((b) => {
-          if (b.preservedProps && b.preservedProps.syntheticBlock === true) return;
-          toLatLngRing(b.rect, subdivisionResult.inv).forEach((ll) => pts.push(ll));
-        });
-      }
-      if (layersVisible.roads) {
-        (subdivisionState.roadItems || []).forEach((rd) =>
-          pushLonLatRing(rd.coords, pts)
-        );
-      }
-      if (layersVisible.cityRoad) {
-        if (subdivisionState.autoTierSummary?.detectedRoadLineLonLat) {
-          pushLonLatRing(subdivisionState.autoTierSummary.detectedRoadLineLonLat, pts);
+      if (isActiveCaseVisibleOnMap) {
+        if (layersVisible.plots && visiblePlots.length > 0) {
+          visiblePlots.forEach((p) => p.latLngRing.forEach((ll) => pts.push(ll)));
         }
-        if (subdivisionState.cityRoadAnchorLonLat) {
-          pushLonLatRing([subdivisionState.cityRoadAnchorLonLat], pts);
+        if (layersVisible.blocks) {
+          subdivisionResult.blocks.forEach((b) => {
+            if (b.preservedProps && b.preservedProps.syntheticBlock === true) return;
+            toLatLngRing(b.rect, subdivisionResult.inv).forEach((ll) => pts.push(ll));
+          });
+        }
+        if (layersVisible.roads) {
+          (subdivisionState.roadItems || []).forEach((rd) =>
+            pushLonLatRing(rd.coords, pts)
+          );
+        }
+        if (layersVisible.cityRoad) {
+          if (subdivisionState.autoTierSummary?.detectedRoadLineLonLat) {
+            pushLonLatRing(subdivisionState.autoTierSummary.detectedRoadLineLonLat, pts);
+          }
+          if (subdivisionState.cityRoadAnchorLonLat) {
+            pushLonLatRing([subdivisionState.cityRoadAnchorLonLat], pts);
+          }
+        }
+        if (layersVisible.specialAreas) {
+          (subdivisionResult.specialAreas || []).forEach((sa) => {
+            toLatLngRing(sa.ring, subdivisionResult.inv).forEach((ll) => pts.push(ll));
+          });
+        }
+        if (layersVisible.extraLayers && subdivisionState.extraOverlayLayers) {
+          subdivisionState.extraOverlayLayers.forEach((ex) => {
+            if (hiddenExtraLayerIds[ex.id]) return;
+            ex.polygonsLonLat.forEach((r) => pushLonLatRing(r.ring, pts));
+            ex.linesLonLat.forEach((ln) => pushLonLatRing(ln.coords, pts));
+            ex.pointsLonLat.forEach((ptItem) => pushLonLatRing([ptItem.coord], pts));
+          });
+        }
+        if (layersVisible.boundary || pts.length === 0) {
+          toLatLngRing(subdivisionResult.bring, subdivisionResult.inv).forEach((ll) =>
+            pts.push(ll)
+          );
         }
       }
-      if (layersVisible.specialAreas) {
-        (subdivisionResult.specialAreas || []).forEach((sa) => {
-          toLatLngRing(sa.ring, subdivisionResult.inv).forEach((ll) => pts.push(ll));
-        });
-      }
-      if (layersVisible.extraLayers && subdivisionState.extraOverlayLayers) {
-        subdivisionState.extraOverlayLayers.forEach((ex) => {
-          if (hiddenExtraLayerIds[ex.id]) return;
-          ex.polygonsLonLat.forEach((r) => pushLonLatRing(r.ring, pts));
-          ex.linesLonLat.forEach((ln) => pushLonLatRing(ln.coords, pts));
-          ex.pointsLonLat.forEach((ptItem) => pushLonLatRing([ptItem.coord], pts));
-        });
-      }
-      if (layersVisible.boundary || pts.length === 0) {
-        toLatLngRing(subdivisionResult.bring, subdivisionResult.inv).forEach((ll) =>
-          pts.push(ll)
-        );
-      }
+      coVisibleOverlays.forEach((ov) => {
+        ov.boundsLatLngs.forEach((ll) => pts.push(ll));
+      });
 
       return { pts, labelSomali: 'Lakabyada Firfircoon' };
     },
     [
+      coVisibleOverlays,
       currentHasMap,
       enrichedPlots,
       hiddenExtraLayerIds,
+      isActiveCaseVisibleOnMap,
       layersVisible,
       selectedBlockIds,
       selectedPlotIds,
@@ -3175,7 +3553,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         }
       }
 
-      if (!currentHasMap || !subdivisionResult) {
+      if (!currentHasMap || !subdivisionResult || !isActiveCaseVisibleOnMap) {
         const standalonePts: [number, number][] = [];
         const addLonLatPts = (coords: Point2D[]) => {
           coords.forEach(([lon, lat]) => {
@@ -3184,24 +3562,29 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             }
           });
         };
-        if (targetKey.startsWith('extra:')) {
-          const ex = (subdivisionState.extraOverlayLayers || []).find(
-            (l) => l.id === targetKey.slice(6)
-          );
-          if (ex) {
-            ex.polygonsLonLat.forEach((p) => addLonLatPts(p.ring));
-            ex.linesLonLat.forEach((l) => addLonLatPts(l.coords));
-            ex.pointsLonLat.forEach((pt) => addLonLatPts([pt.coord]));
+        if (isActiveCaseVisibleOnMap) {
+          if (targetKey.startsWith('extra:')) {
+            const ex = (subdivisionState.extraOverlayLayers || []).find(
+              (l) => l.id === targetKey.slice(6)
+            );
+            if (ex) {
+              ex.polygonsLonLat.forEach((p) => addLonLatPts(p.ring));
+              ex.linesLonLat.forEach((l) => addLonLatPts(l.coords));
+              ex.pointsLonLat.forEach((pt) => addLonLatPts([pt.coord]));
+            }
+          } else if (targetKey === 'roads') {
+            (subdivisionState.wadiItems || []).forEach((w) => addLonLatPts(w.coords));
+          } else if (targetKey === 'cityRoad') {
+            (subdivisionState.roadItems || []).forEach((r) => addLonLatPts(r.coords));
+          } else if (targetKey === 'specialAreas') {
+            (subdivisionState.specialAreaItems || []).forEach((s) => addLonLatPts(s.coords));
+          } else if (targetKey === 'blocks') {
+            subdivisionState.sampleCandidates.forEach((s) => addLonLatPts(s.ring));
           }
-        } else if (targetKey === 'roads') {
-          (subdivisionState.wadiItems || []).forEach((w) => addLonLatPts(w.coords));
-        } else if (targetKey === 'cityRoad') {
-          (subdivisionState.roadItems || []).forEach((r) => addLonLatPts(r.coords));
-        } else if (targetKey === 'specialAreas') {
-          (subdivisionState.specialAreaItems || []).forEach((s) => addLonLatPts(s.coords));
-        } else if (targetKey === 'blocks') {
-          subdivisionState.sampleCandidates.forEach((s) => addLonLatPts(s.ring));
         }
+        coVisibleOverlays.forEach((ov) => {
+          ov.boundsLatLngs.forEach((ll) => standalonePts.push(ll));
+        });
         if (standalonePts.length === 1) {
           map.flyTo(standalonePts[0], 18, { duration: 0.55 });
         } else if (standalonePts.length >= 2) {
@@ -3785,6 +4168,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       setIsPlotSheetOpen(false);
       setIsNashqadReportOpen(false);
       setIsSpecialRoadsOpen(false);
+      setLayerDrawRequest(null);
       setOfficialCreateRequest({
         target,
         mode,
@@ -3792,6 +4176,51 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
       });
     },
     []
+  );
+
+  const handleStartLayerDraw = useCallback(
+    (params: { geometryType: 'point' | 'line' | 'polygon'; layerName: string; colorHex: string }) => {
+      setOpenRightPanel(null);
+      setIsPlotSheetOpen(false);
+      setIsNashqadReportOpen(false);
+      setIsSpecialRoadsOpen(false);
+      setOfficialCreateRequest(null);
+      setLayerDrawRequest({
+        ...params,
+        nonce: Date.now() + Math.floor(Math.random() * 1000),
+      });
+    },
+    []
+  );
+
+  const handleCompleteLayerDraw = useCallback(
+    (payload: {
+      geometryType: 'point' | 'line' | 'polygon';
+      layerName: string;
+      colorHex: string;
+      latLngs: [number, number][];
+    }) => {
+      setLayerDrawRequest(null);
+      if (!onUpdateSubdivisionState) return;
+      const res = buildManualDrawnExtraOverlayLayer({
+        geometryType: payload.geometryType,
+        latLngs: payload.latLngs,
+        layerName: payload.layerName,
+        colorHex: payload.colorHex,
+        previousState: subdivisionState,
+      });
+      if (!res.ok) {
+        onNotify('Manual Drawing', res.errorSomali);
+        return;
+      }
+      onUpdateSubdivisionState(res.nextState);
+      setLayersVisible((prev) => ({ ...prev, extraLayers: true }));
+      onNotify(
+        'Manual Drawing — Waa La Keydiyey',
+        `Lakabka "${res.createdLayer.name}" (${res.createdLayer.geometryKind}, ${res.createdLayer.featureCount} feature) waxaa lagu daray mashruuca hadda furan.`
+      );
+    },
+    [onUpdateSubdivisionState, subdivisionState, onNotify]
   );
 
   const handleCompleteOfficialCreate = useCallback(
@@ -4455,6 +4884,34 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             </div>
           )}
 
+          {visibleOnMapCasesCount > 1 && (
+            <div
+              data-testid="map-multi-project-indicator"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0a1220]/90 backdrop-blur-md border border-[#22c55e]/55 px-2.5 py-1 text-[11px] font-extrabold text-[#22c55e] shadow-lg"
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>{visibleOnMapCasesCount} Nashqadood oo Wada Muuqda</span>
+            </div>
+          )}
+
+          {!isActiveCaseVisibleOnMap && activeCase && (
+            <div
+              data-testid="map-active-hidden-notice"
+              className="inline-flex items-center gap-2 rounded-xl bg-[#0a1220]/92 backdrop-blur-md border border-amber-400/55 px-2.5 py-1 text-[11px] font-bold text-amber-200 shadow-lg"
+            >
+              <span>"{activeCase.caseName}" waa laga qariyey Kayd</span>
+              {onToggleProjectMapVisibility && (
+                <button
+                  type="button"
+                  onClick={() => onToggleProjectMapVisibility(activeCase.id, true)}
+                  className="rounded-lg bg-[#22c55e] text-[#060d18] px-2 py-0.5 text-[10.5px] font-black cursor-pointer"
+                >
+                  Muuji
+                </button>
+              )}
+            </div>
+          )}
+
           {totalSelectedFeaturesCount > 0 && (
             <div className="inline-flex items-center gap-1.5 rounded-xl bg-[#0a1220]/90 backdrop-blur-md border border-amber-400/50 px-2.5 py-1 text-amber-300 font-bold shadow-lg text-[11px]">
               <span>
@@ -4713,7 +5170,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           </button>
 
           {/* Fit Map / Zoom Active Layer */}
-          {(currentHasMap || userGpsInfo !== null) && (
+          {(currentHasMap || coVisibleOverlays.length > 0 || userGpsInfo !== null) && (
             <button
               type="button"
               onClick={handleZoomToActiveLayer}
@@ -6495,12 +6952,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         </div>
       )}
 
-      {/* SOLE DATA ENTRY POINT: UNIFIED IMPORT MENU ("Samee Nashqad" / "Soo Geli Nashqad") */}
+      {/* SOLE DATA ENTRY POINT: UNIFIED IMPORT MENU ("Samee Nashqad" / "Soo Geli Nashqad" / "Import Layer" / "Manual Drawing") */}
       <NashqadFabAndModals
         subdivisionState={subdivisionState}
         externalMenuNonce={0}
         onApplyNashqadState={handleApplyNashqadFromFab}
         onStartOfficialCreate={handleStartOfficialCreate}
+        onStartLayerDraw={handleStartLayerDraw}
         onNotify={onNotify}
         hidden={Boolean(
           openRightPanel !== null ||
@@ -6509,6 +6967,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             isSpecialRoadsOpen ||
             isProjectManagementOpen ||
             officialCreateRequest !== null ||
+            layerDrawRequest !== null ||
             hasExternalOverlayOpen
         )}
       />
@@ -6520,6 +6979,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         isNashqadReportOpen ||
         isSpecialRoadsOpen ||
         officialCreateRequest !== null ||
+        layerDrawRequest !== null ||
         hasExternalOverlayOpen
       ) && (
         <div className="absolute right-3 bottom-20 sm:bottom-24 z-30 flex flex-col items-end pointer-events-auto">
@@ -6573,6 +7033,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         officialCreateRequest={officialCreateRequest}
         onCompleteOfficialCreate={handleCompleteOfficialCreate}
         onCancelOfficialCreate={() => setOfficialCreateRequest(null)}
+        layerDrawRequest={layerDrawRequest}
+        onCompleteLayerDraw={handleCompleteLayerDraw}
+        onCancelLayerDraw={() => setLayerDrawRequest(null)}
         hideFloatingMeasureButton={true}
       />
 

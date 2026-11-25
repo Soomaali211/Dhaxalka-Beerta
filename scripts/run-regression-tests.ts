@@ -61,7 +61,12 @@ import {
   hasAnySubdivisionLayers,
   hydrateCaseSubdivisionSnapshot,
   hydrateSavedCasesArray,
+  isCaseVisibleOnMap,
 } from '../src/utils/caseManagementEngine';
+import {
+  computeCoVisibleProjectOverlays,
+  getVisibleOnMapCases,
+} from '../src/utils/multiProjectMapEngine';
 import { buildActiveProjectLayerSummaries } from '../src/components/ProjectManagementModal';
 import {
   computeSavedCaseUnifiedMetrics,
@@ -96,6 +101,8 @@ import {
   STANDARD_PLOT_WIDTH_M,
   STANDARD_ROAD_WIDTH_M,
   alignAllBlocksToSampleBlock,
+  buildExtraOverlayLayerFromFiles,
+  buildManualDrawnExtraOverlayLayer,
   buildNashqadBeerState,
   buildPlotsGeoJsonClipboardText,
   detectWidthBearingFromGeoJson,
@@ -197,6 +204,7 @@ import {
 } from '../src/utils/printLayoutStorage';
 import {
   buildPageSvgString,
+  buildPrintLayoutPdfBytes,
   classifyPrintLayoutPlotsAndHalves,
   computeBasemapTilesForMapFrame,
   measureTextWidthMm,
@@ -207,7 +215,18 @@ import {
   wrapTextLinesWithMetrics,
   writeOfflineTileDataUrl,
 } from '../src/utils/printLayoutSvgEngine';
-import { buildMultiPagePdfBytes } from '../src/utils/pdfBinaryWriter';
+import {
+  buildMultiPagePdfBytes,
+  buildVectorMultiPagePdfBytes,
+} from '../src/utils/pdfBinaryWriter';
+import { svgStringToPdfPageData } from '../src/utils/svgToPdfVector';
+import {
+  buildGisAnalysisCsvReport,
+  buildGisAnalysisPlainTextReport,
+  buildGisChartSvgString,
+  GIS_ANALYSIS_CATEGORIES,
+  runGisAnalysisTool,
+} from '../src/utils/gisAnalysisEngine';
 import { generateProjectThumbnailSvg } from '../src/utils/mapThumbnailGenerator';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
@@ -216,8 +235,11 @@ import { WelcomeSplashView } from '../src/components/WelcomeSplashView';
 import { MobileBottomNav } from '../src/components/MobileBottomNav';
 import { NavigationDrawer } from '../src/components/NavigationDrawer';
 import { KaydSavedMapsView } from '../src/components/KaydSavedMapsView';
+import { NashqadFabAndModals } from '../src/components/NashqadFabAndModals';
 import { PrintLayoutDesignerView } from '../src/components/PrintLayoutDesignerView';
+import { PrintLayoutGisAnalysisModal } from '../src/components/PrintLayoutGisAnalysisModal';
 import {
+  PrintLayoutExportModal,
   PrintLayoutLeftDrawerContent,
   PrintLayoutMoreModal,
   PrintLayoutRightDrawerContent,
@@ -7189,6 +7211,509 @@ async function runSection30PrintLayoutReorgAndStorageExportTests() {
   );
 }
 
+async function runSection31StorageMapVisibilityTests() {
+  console.log('\n===================================================================');
+  console.log(' SECTION 31: Storage Map Visibility & Multi-Design Khariidad Display');
+  console.log('===================================================================');
+
+  const originLon = 45.32;
+  const originLat = 2.04;
+  const degPerM = 1 / 111320;
+
+  const makeFarmState = (dxMeters: number, dyMeters: number, label: string) => {
+    const s = createEmptyLandSubdivisionState();
+    s.selectedBoundaryIndex = 0;
+    s.boundaryFileName = `${label}_boundary.geojson`;
+    s.boundaryItems = [
+      {
+        name: label,
+        type: 'Polygon',
+        coords: [
+          [originLon + dxMeters * degPerM, originLat + dyMeters * degPerM],
+          [originLon + (dxMeters + 140) * degPerM, originLat + dyMeters * degPerM],
+          [originLon + (dxMeters + 140) * degPerM, originLat + (dyMeters + 110) * degPerM],
+          [originLon + dxMeters * degPerM, originLat + (dyMeters + 110) * degPerM],
+          [originLon + dxMeters * degPerM, originLat + dyMeters * degPerM],
+        ],
+      },
+    ];
+    return s;
+  };
+
+  const stateA = makeFarmState(0, 0, 'Beerta_Waqooyi');
+  const stateB = makeFarmState(145, 0, 'Beerta_Bari'); // Adjacent neighboring farm (5m gap)
+  const stateC = makeFarmState(0, 120, 'Beerta_Koonfur'); // Another neighboring farm
+
+  const subA = computeLandSubdivision(stateA.boundaryItems[0], null, stateA.params, null, []);
+  const subB = computeLandSubdivision(stateB.boundaryItems[0], null, stateB.params, null, []);
+  const subC = computeLandSubdivision(stateC.boundaryItems[0], null, stateC.params, null, []);
+
+  const makeCase = (
+    id: string,
+    ref: string,
+    name: string,
+    snap: ReturnType<typeof createEmptyLandSubdivisionState>,
+    sub: SubdivisionComputationResult | null,
+    visibleOnMap?: boolean
+  ): SavedInheritanceCase => ({
+    id,
+    referenceNumber: ref,
+    caseName: name,
+    description: '',
+    caseDate: '2026-11-24',
+    savedAt: '2026-11-24T10:00:00Z',
+    updatedAt: '2026-11-24T10:00:00Z',
+    status: 'socda',
+    deceasedName: name,
+    deceasedGender: 'male',
+    heirsInput: { ...EMPTY_HEIRS_INPUT },
+    assets: [],
+    deductions: [],
+    totalGrossEstateUSD: 0,
+    totalNetEstateUSD: 0,
+    heirCount: 0,
+    hasMapGeometry: true,
+    blocksCount: sub?.blocks.length || 0,
+    fullPlotsCount: sub?.plots.length || 0,
+    validHalfPlotsCount: sub?.htmlHalvesCounted?.length || 0,
+    landSubdivisionSnapshot: snap,
+    visibleOnMap,
+    changeHistory: [],
+  });
+
+  // 31.1 Hydration preserves explicit visibleOnMap booleans & defaults legacy cases safely
+  const rawHydrated = hydrateSavedCasesArray([
+    makeCase('cA', 'KIIS-2026-3101', 'Beerta A', stateA, subA, true),
+    makeCase('cB', 'KIIS-2026-3102', 'Beerta B', stateB, subB, false),
+    makeCase('cC', 'KIIS-2026-3103', 'Beerta C', stateC, subC, undefined),
+  ]);
+  assert(
+    rawHydrated.length === 3 &&
+      rawHydrated[0].visibleOnMap === true &&
+      rawHydrated[1].visibleOnMap === false &&
+      rawHydrated[2].visibleOnMap === undefined &&
+      isCaseVisibleOnMap(rawHydrated[0], 'cA') === true &&
+      isCaseVisibleOnMap(rawHydrated[1], 'cA') === false &&
+      isCaseVisibleOnMap(rawHydrated[2], 'cA') === false &&
+      isCaseVisibleOnMap(rawHydrated[2], 'cC') === true,
+    '31.1: hydrateSavedCasesArray & isCaseVisibleOnMap preserve explicit booleans and handle legacy cases accurately'
+  );
+
+  // 31.2 Active case can be hidden explicitly from Storage while leaving another selected design visible
+  const caseAOff = { ...rawHydrated[0], visibleOnMap: false };
+  const caseBOn = { ...rawHydrated[1], visibleOnMap: true };
+  const caseCOff = { ...rawHydrated[2], visibleOnMap: false };
+
+  const visibleListBOnly = getVisibleOnMapCases([caseAOff, caseBOn, caseCOff], 'cA');
+  const overlaysBOnly = computeCoVisibleProjectOverlays({
+    savedCases: [caseAOff, caseBOn, caseCOff],
+    activeCaseId: 'cA',
+  });
+  assert(
+    isCaseVisibleOnMap(caseAOff, 'cA') === false &&
+      visibleListBOnly.length === 1 &&
+      visibleListBOnly[0].id === 'cB' &&
+      overlaysBOnly.length === 1 &&
+      overlaysBOnly[0].projectId === 'cB' &&
+      overlaysBOnly[0].boundaryRingsLatLng.length === 1 &&
+      overlaysBOnly[0].plots.length > 0 &&
+      caseAOff.hasMapGeometry === true,
+    '31.2: Hiding active design keeps its data intact while co-visible secondary design still renders independently'
+  );
+
+  // 31.3 Multi-design simultaneous visibility: Beerta A (active) + Beerta B + Beerta C all enabled together
+  const caseAOn = { ...rawHydrated[0], visibleOnMap: true };
+  const caseCOn = { ...rawHydrated[2], visibleOnMap: true };
+  const allThreeCases = [caseAOn, caseBOn, caseCOn];
+
+  const multiVisibleList = getVisibleOnMapCases(allThreeCases, 'cA');
+  const multiOverlays = computeCoVisibleProjectOverlays({
+    savedCases: allThreeCases,
+    activeCaseId: 'cA',
+  });
+  assert(
+    multiVisibleList.length === 3 &&
+      multiOverlays.length === 2 &&
+      multiOverlays[0].projectId === 'cB' &&
+      multiOverlays[1].projectId === 'cC' &&
+      multiOverlays[0].accentColor !== multiOverlays[1].accentColor &&
+      multiOverlays[0].plots.length > 0 &&
+      multiOverlays[1].plots.length > 0 &&
+      multiOverlays[0].blocks.length > 0 &&
+      multiOverlays[1].blocks.length > 0 &&
+      multiOverlays[0].boundsLatLngs.length >= 4 &&
+      multiOverlays[1].boundsLatLngs.length >= 4,
+    '31.3: Enabling multiple designs simultaneously renders each farm clipped cleanly to its own boundary with distinct colors'
+  );
+
+  // 31.4 KaydSavedMapsView SSR reflects multi-design selection guidance, per-card visibility switches, & strictly ONE Export button
+  const kaydMultiHtml = renderToString(
+    React.createElement(KaydSavedMapsView, {
+      savedCases: [caseAOn, caseBOn, caseCOff],
+      activeCaseId: 'cA',
+      liveSubdivisionState: stateA,
+      liveSubdivisionResult: subA,
+      allPrintLayouts: [],
+      onOpenProjectOnMap: () => {},
+      onOpenProjectInPrintLayout: () => {},
+      onToggleProjectMapVisibility: () => {},
+      onSetProjectsMapVisibility: () => {},
+      onCreateNewProject: () => {},
+      onDuplicateProject: () => {},
+      onRenameOrEditProject: () => {},
+      onDeleteProject: () => {},
+      onDuplicateLayout: () => {},
+      onRenameLayout: () => {},
+      onDeleteLayout: () => {},
+      onOpenBackupRestore: () => {},
+    })
+  );
+
+  const exportBtnMatches = kaydMultiHtml.match(/data-testid="kayd-export-btn"/g) || [];
+  assert(
+    kaydMultiHtml.includes('data-testid="kayd-map-visibility-banner"') &&
+      kaydMultiHtml.includes('Muuqaalka Khariidadda (2/3 Nashqadood)') &&
+      kaydMultiHtml.includes('2 Nashqadood Wada Muuqda') &&
+      kaydMultiHtml.includes('Waad dooran kartaa hal ama dhawr nashqadood') &&
+      kaydMultiHtml.includes('data-testid="kayd-show-all-map-btn"') &&
+      kaydMultiHtml.includes('data-testid="kayd-hide-all-map-btn"') &&
+      kaydMultiHtml.includes('data-testid="kayd-map-visibility-toggle-cA"') &&
+      kaydMultiHtml.includes('data-testid="kayd-map-visibility-toggle-cB"') &&
+      kaydMultiHtml.includes('data-testid="kayd-map-visibility-toggle-cC"') &&
+      kaydMultiHtml.includes('Khariidadda: Muuqda') &&
+      kaydMultiHtml.includes('Khariidadda: Qarsoon') &&
+      kaydMultiHtml.includes('Wada Muuqda') &&
+      exportBtnMatches.length === 1,
+    '31.4: Storage view renders explicit multi-design banner, per-card Muuqda/Qarsoon toggles, bulk controls, and preserves strictly ONE Export button'
+  );
+
+  // 31.5 InteractiveGisMapDashboard preserves 7-button toolbar while rendering multi-project & hidden-active notices
+  const dashText = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/InteractiveGisMapDashboard.tsx'),
+    'utf8'
+  );
+  const tbStart = dashText.indexOf('data-testid="right-vertical-toolbar"');
+  const tbPopover = dashText.indexOf('{openRightPanel !== null && (', tbStart);
+  const tbSection = tbStart >= 0 && tbPopover > tbStart ? dashText.slice(tbStart, tbPopover) : '';
+  const tbButtonCount = (tbSection.match(/<button\b/g) || []).length;
+  assert(
+    tbButtonCount === 7 &&
+      dashText.includes('isActiveCaseVisibleOnMap') &&
+      dashText.includes('coVisibleOverlays') &&
+      dashText.includes('data-testid="map-multi-project-indicator"') &&
+      dashText.includes('data-testid="map-active-hidden-notice"'),
+    '31.5: InteractiveGisMapDashboard integrates multi-design rendering and hidden-active notices while preserving the exact 7-button right toolbar'
+  );
+}
+
+/* ============================================================================
+ * SECTION 32: IMPORT LAYER, MANUAL DRAWING, 14 GIS ANALYSIS TOOLS & VECTOR PDF
+ * ============================================================================ */
+async function runSection32ImportGisAnalysisAndVectorPdfTests() {
+  console.log('\n32. Import Layer + Manual Drawing + 14 GIS Analysis Tools + True Vector / 300-600 DPI PDF');
+
+  // 32.1 Import Layer (Point, Line, Polygon GeoJSON + KML) & Manual Drawing merge into active project
+  const pointGeoJson = JSON.stringify({
+    type: 'FeatureCollection',
+    features: [
+      {
+        type: 'Feature',
+        properties: { name: 'Ceel Biyood 1' },
+        geometry: { type: 'Point', coordinates: [44.061, 9.561] },
+      },
+      {
+        type: 'Feature',
+        properties: { name: 'Ignored Poly' },
+        geometry: {
+          type: 'Polygon',
+          coordinates: [[[44.06, 9.56], [44.061, 9.56], [44.061, 9.561], [44.06, 9.561], [44.06, 9.56]]],
+        },
+      },
+    ],
+  });
+
+  const seedState = createInitialSampleSubdivisionState();
+
+  const impPointRes = buildExtraOverlayLayerFromFiles({
+    fileEntries: [{ fileName: 'wells.geojson', fileText: pointGeoJson }],
+    preferredGeometry: 'point',
+    customName: 'Ceelasha Biyaha',
+    colorHex: '#0EA5E9',
+    previousState: seedState,
+  });
+  const ptLayer = impPointRes.ok ? impPointRes.createdLayers[0] : null;
+  assert(
+    impPointRes.ok &&
+      Boolean(ptLayer) &&
+      ptLayer!.pointsLonLat.length === 1 &&
+      ptLayer!.linesLonLat.length === 0 &&
+      ptLayer!.polygonsLonLat.length === 0 &&
+      ptLayer!.skipBoundaryClip === true &&
+      ptLayer!.geometryKind === 'point' &&
+      ptLayer!.sourceType === 'imported_layer',
+    '32.1a: buildExtraOverlayLayerFromFiles filters Point geometry accurately and preserves skipBoundaryClip=true'
+  );
+
+  const lineKml = `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark><name>Marin Biyo</name><LineString><coordinates>44.060,9.560,0 44.063,9.562,0</coordinates></LineString></Placemark></Document></kml>`;
+  const impLineRes = buildExtraOverlayLayerFromFiles({
+    fileEntries: [{ fileName: 'canal.kml', fileText: lineKml }],
+    preferredGeometry: 'line',
+    previousState: impPointRes.ok ? impPointRes.nextState : seedState,
+  });
+  const lnLayer = impLineRes.ok ? impLineRes.createdLayers[0] : null;
+  assert(
+    impLineRes.ok &&
+      Boolean(lnLayer) &&
+      lnLayer!.linesLonLat.length === 1 &&
+      lnLayer!.geometryKind === 'line',
+    '32.1b: buildExtraOverlayLayerFromFiles parses LineString KML layers cleanly'
+  );
+
+  const drawnPolyRes = buildManualDrawnExtraOverlayLayer({
+    geometryType: 'polygon',
+    latLngs: [
+      [9.56, 44.06],
+      [9.56, 44.062],
+      [9.562, 44.062],
+      [9.562, 44.06],
+    ],
+    layerName: 'Aag Gacanta Lagu Sawiray',
+    colorHex: '#22C55E',
+    previousState: impLineRes.ok ? impLineRes.nextState : seedState,
+  });
+  const drawnPointRes = buildManualDrawnExtraOverlayLayer({
+    geometryType: 'point',
+    latLngs: [[9.561, 44.061]],
+    layerName: 'Bar Calaamadaysan',
+    previousState: drawnPolyRes.ok ? drawnPolyRes.nextState : seedState,
+  });
+  const drawnLineRes = buildManualDrawnExtraOverlayLayer({
+    geometryType: 'line',
+    latLngs: [
+      [9.56, 44.06],
+      [9.562, 44.062],
+    ],
+    layerName: 'Xariiq Cusub',
+    previousState: drawnPointRes.ok ? drawnPointRes.nextState : seedState,
+  });
+  assert(
+    drawnPolyRes.ok &&
+      drawnPolyRes.createdLayer.polygonsLonLat.length === 1 &&
+      drawnPolyRes.createdLayer.skipBoundaryClip === true &&
+      drawnPolyRes.createdLayer.sourceType === 'manual_draw' &&
+      drawnPointRes.ok &&
+      drawnPointRes.createdLayer.pointsLonLat.length === 1 &&
+      drawnLineRes.ok &&
+      drawnLineRes.createdLayer.linesLonLat.length === 1 &&
+      drawnLineRes.nextState.boundaryItems.length === seedState.boundaryItems.length,
+    '32.1c: buildManualDrawnExtraOverlayLayer creates Point, Line, and Polygon layers into active state without wiping farm data'
+  );
+
+  // Verify NashqadFabAndModals exposes existing options + Import Layer + Manual Drawing (inside existing Import button)
+  const nashqadOpenHtml = renderToString(
+    React.createElement(NashqadFabAndModals, {
+      subdivisionState: seedState,
+      onApplyNashqadState: () => {},
+      onStartOfficialCreate: () => {},
+      onStartLayerDraw: () => {},
+      onNotify: () => {},
+    })
+  );
+  const nashqadSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/NashqadFabAndModals.tsx'),
+    'utf8'
+  );
+  assert(
+    nashqadOpenHtml.includes('Import') &&
+      nashqadSrc.includes('Samee Nashqad') &&
+      nashqadSrc.includes('Soo Geli Nashqad') &&
+      nashqadSrc.includes('Import Layer') &&
+      nashqadSrc.includes('Manual Drawing') &&
+      nashqadSrc.includes('Point Drawing') &&
+      nashqadSrc.includes('Line Drawing') &&
+      nashqadSrc.includes('Polygon Drawing'),
+    '32.1d: NashqadFabAndModals retains Samee/Soo Geli Nashqad and adds Import Layer + Manual Drawing (Point/Line/Polygon) inside existing Import menu'
+  );
+
+  // 32.2 Print Layout GIS Analysis Button + All 14 Real GIS Analysis Tools
+  const baseState = drawnLineRes.ok ? drawnLineRes.nextState : seedState;
+  const baseSub = computeLandSubdivision(
+    baseState.boundaryItems[baseState.selectedBoundaryIndex],
+    baseState.sampleCandidates[0],
+    baseState.params
+  );
+  const caseRes = createNewManagedCase({
+    caseName: 'Mashruuca Tijaabada GIS 32',
+    referenceNumber: 'GIS-3201',
+    caseDate: '2026-11-24',
+    existingCases: [],
+    explicitlyConfirmedSubdivision: {
+      state: baseState,
+      sourceLabel: 'Test 32',
+      blocksCount: baseSub?.blocks.length || 0,
+      fullPlotsCount: baseSub?.plots.length || 0,
+    },
+  });
+  if (!caseRes.ok) throw new Error(caseRes.errorSomali);
+  const testCase = caseRes.caseRecord;
+
+  assert(
+    GIS_ANALYSIS_CATEGORIES.length === 14,
+    `32.2a: GIS_ANALYSIS_CATEGORIES defines all 14 required categories (got ${GIS_ANALYSIS_CATEGORIES.length})`
+  );
+
+  let all14Passed = true;
+  const failedCats: string[] = [];
+  for (const cat of GIS_ANALYSIS_CATEGORIES) {
+    const out = runGisAnalysisTool(
+      cat.id,
+      { savedCase: testCase, state: baseState, result: baseSub },
+      {
+        bufferTarget: 'boundary',
+        bufferRadiusM: 60,
+        overlayOp: 'intersect',
+        overlayLayerB: 'extra_layers',
+        simplifyToleranceM: 1,
+        selectionKind: 'all',
+        chartKind: 'tier_bar',
+        thematicField: 'tier',
+      }
+    );
+    if (!out.title || !out.summaryText || out.metrics.length === 0 || out.table.headers.length === 0) {
+      all14Passed = false;
+      failedCats.push(cat.id);
+    }
+  }
+  const chartSvg = buildGisChartSvgString('coverage_donut', {
+    savedCase: testCase,
+    state: baseState,
+    result: baseSub,
+  });
+  const reportRes = runGisAnalysisTool('report_generator', {
+    savedCase: testCase,
+    state: baseState,
+    result: baseSub,
+  });
+  const txtRep = buildGisAnalysisPlainTextReport(reportRes);
+  const csvRep = buildGisAnalysisCsvReport(reportRes);
+  assert(
+    all14Passed &&
+      chartSvg.startsWith('<svg') &&
+      Boolean(reportRes.reportSections && reportRes.reportSections.length === 4) &&
+      txtRep.includes('WARBIXINTA GUUD') &&
+      csvRep.includes('"Qaybta Falanqaynta"'),
+    `32.2b: All 14 GIS Analysis categories + SVG chart + TXT/CSV report builders execute cleanly on live GIS data${
+      failedCats.length ? ` (failed: ${failedCats.join(',')})` : ''
+    }`
+  );
+
+  // SSR check PrintLayoutDesignerView renders standalone GIS Analysis button independent of Automatic Generator Map
+  const blankDoc = createBlankPrintLayoutDocument(testCase.id, 'Layout Tijaabo 32');
+  const designerHtml = renderToString(
+    React.createElement(PrintLayoutDesignerView, {
+      activeCaseId: testCase.id,
+      savedCases: [testCase],
+      liveSubdivisionState: baseState,
+      liveSubdivisionResult: baseSub,
+      allPrintLayouts: [blankDoc],
+      onUpdateAllPrintLayouts: () => {},
+      onNotify: () => {},
+      isApkMobileMode: true,
+    })
+  );
+  const gisModalHtml = renderToString(
+    React.createElement(PrintLayoutGisAnalysisModal, {
+      isOpen: true,
+      doc: blankDoc,
+      activePageId: blankDoc.pages[0].id,
+      savedCase: testCase,
+      subdivisionState: baseState,
+      subdivisionResult: baseSub,
+      onClose: () => {},
+      onInsertElement: () => {},
+      onInsertReportElements: () => {},
+      onNotify: () => {},
+    })
+  );
+  assert(
+    designerHtml.includes('data-testid="auto-generator-map-btn"') &&
+      designerHtml.includes('data-testid="gis-analysis-btn"') &&
+      designerHtml.includes('GIS Analysis') &&
+      gisModalHtml.includes('data-testid="gis-analysis-modal"') &&
+      gisModalHtml.includes('14. Report Generator'),
+    '32.2c: PrintLayoutDesignerView renders standalone GIS Analysis button alongside Automatic Generator Map, and modal lists all 14 tools'
+  );
+
+  // 32.3 High-Quality True Vector PDF & 300/600 DPI Export Verification
+  const autoBuilt = buildAutomaticPrintLayoutElements({
+    doc: blankDoc,
+    pageId: blankDoc.pages[0].id,
+    projectId: testCase.id,
+    savedCase: testCase,
+    subdivisionState: baseState,
+    subdivisionResult: baseSub,
+  });
+  const populatedDoc = { ...blankDoc, elements: autoBuilt.elements };
+  const pdfCtx: PrintLayoutRenderContext = {
+    savedCases: [testCase],
+    activeCaseId: testCase.id,
+    liveSubdivisionState: baseState,
+    liveSubdivisionResult: baseSub,
+  };
+
+  const vectorPdfBytes = await buildPrintLayoutPdfBytes(populatedDoc, pdfCtx, {
+    mode: 'vector',
+    dpi: 300,
+  });
+  const vectorPdfText = Buffer.from(vectorPdfBytes).toString('latin1');
+
+  const vector600Bytes = await buildPrintLayoutPdfBytes(populatedDoc, pdfCtx, {
+    mode: 'vector',
+    dpi: 600,
+  });
+  const vector600Text = Buffer.from(vector600Bytes).toString('latin1');
+
+  // Verify embedded raster + text + shapes convert cleanly via svgStringToPdfPageData -> buildVectorMultiPagePdfBytes
+  const sampleSvg = buildPageSvgString(populatedDoc, populatedDoc.pages[0].id, pdfCtx, {
+    includeEditorGuides: false,
+    allowDirectTileUrls: false,
+  });
+  const pageVectorData = await svgStringToPdfPageData(sampleSvg, 210, 297, { dpi: 300 });
+  const directVecPdf = buildVectorMultiPagePdfBytes([pageVectorData]);
+  const directVecText = Buffer.from(directVecPdf).toString('latin1');
+
+  const exportModalHtml = renderToString(
+    React.createElement(PrintLayoutExportModal, {
+      isOpen: true,
+      isExporting: false,
+      doc: populatedDoc,
+      pdfOptions: { mode: 'vector', dpi: 300 },
+      onChangePdfOptions: () => {},
+      onClose: () => {},
+      onExportFormat: () => {},
+    })
+  );
+
+  assert(
+    vectorPdfText.startsWith('%PDF-1.4') &&
+      vectorPdfText.includes('/Type /Font') &&
+      vectorPdfText.includes('/BaseFont /Helvetica') &&
+      vectorPdfText.includes('/BaseFont /Helvetica-Bold') &&
+      vectorPdfText.includes('/MediaBox [0 0 595.28 841.89]') &&
+      vectorPdfText.includes(' re W n') &&
+      vectorPdfText.includes(' Tj ET') &&
+      vectorPdfText.includes('xref') &&
+      vectorPdfText.includes('%%EOF') &&
+      vector600Text.startsWith('%PDF-1.4') &&
+      directVecText.includes('/Type /Page') &&
+      exportModalHtml.includes('data-testid="pdf-preset-vector-300"') &&
+      exportModalHtml.includes('data-testid="pdf-preset-vector-600"') &&
+      exportModalHtml.includes('data-testid="pdf-preset-raster-300"') &&
+      exportModalHtml.includes('data-testid="pdf-preset-raster-600"'),
+    '32.3: Vector PDF generator outputs valid PDF 1.4 with native Type1 fonts, exact A4 MediaBox, vector path/text streams, and Export modal offers Vector/Raster 300 & 600 DPI presets'
+  );
+}
+
 runSection16SahankaTests()
   .then(() => runSection17CanonicalBlockAndApkSafetyTests())
   .then(() => runSection18CadStudioAndSimplePdfTests())
@@ -7204,6 +7729,8 @@ runSection16SahankaTests()
   .then(() => runSection28ProjectManagementAndLayerMergeTests())
   .then(() => runSection29RightToolbarAuditTests())
   .then(() => runSection30PrintLayoutReorgAndStorageExportTests())
+  .then(() => runSection31StorageMapVisibilityTests())
+  .then(() => runSection32ImportGisAnalysisAndVectorPdfTests())
   .then(() => {
     console.log('\n-------------------------------------------------------------------');
     console.log(` REGRESSION SUMMARY: ${passedCount} passed, ${failedCount} failed`);

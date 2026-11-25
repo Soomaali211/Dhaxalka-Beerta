@@ -4214,3 +4214,224 @@ export async function copyTextSafelyToClipboard(text: string): Promise<boolean> 
     return false;
   }
 }
+
+/* ============================================================================
+ * IMPORT LAYER (POINT / LINE / POLYGON) & MANUAL DRAWING LAYER BUILDERS
+ * ============================================================================ */
+
+export type GisLayerGeometrySelection = 'all' | 'point' | 'line' | 'polygon';
+
+export function buildExtraOverlayLayerFromFiles(params: {
+  fileEntries: { fileName: string; fileText: string }[];
+  preferredGeometry?: GisLayerGeometrySelection;
+  customName?: string;
+  colorHex?: string;
+  previousState: LandSubdivisionState;
+}):
+  | {
+      ok: true;
+      nextState: LandSubdivisionState;
+      createdLayers: ExtraGeoJsonOverlayLayer[];
+      summaryMessage: string;
+    }
+  | { ok: false; errorSomali: string } {
+  const { fileEntries, preferredGeometry = 'all', customName, colorHex, previousState } = params;
+  if (!fileEntries || fileEntries.length === 0) {
+    return {
+      ok: false,
+      errorSomali: 'Fadlan dooro ugu yaraan hal fayl oo GIS ah (GeoJSON, KML, KMZ, Shapefile).',
+    };
+  }
+
+  const parsedList: {
+    fileName: string;
+    rawJson: unknown;
+    polygons: ExtractedPolygonFeature[];
+    lines: ExtractedLineFeature[];
+    points: ExtractedPointFeature[];
+  }[] = [];
+
+  for (const fe of fileEntries) {
+    const parsed = parseGeoJsonMultiGeometry(fe.fileText, fe.fileName);
+    if (!parsed.ok) return parsed;
+    parsedList.push({
+      fileName: fe.fileName,
+      rawJson: parsed.rawJson,
+      polygons: parsed.polygons,
+      lines: parsed.lines,
+      points: parsed.points,
+    });
+  }
+
+  const unified = unifyMultiGeoJsonCollectionsToWgs84(parsedList);
+  const baseIdx = previousState.extraOverlayLayers?.length || 0;
+  const createdLayers: ExtraGeoJsonOverlayLayer[] = [];
+
+  for (let i = 0; i < parsedList.length; i++) {
+    const rawFile = parsedList[i];
+    const u = unified[i];
+    const cleanBase =
+      (customName && parsedList.length === 1 ? customName.trim() : '') ||
+      rawFile.fileName.replace(/\.(geo)?json$|\.(kml|kmz|shp|zip)$/i, '').trim() ||
+      `GIS Layer ${baseIdx + i + 1}`;
+
+    const usePolys =
+      preferredGeometry === 'all' || preferredGeometry === 'polygon' ? u.polygons : [];
+    const useLines =
+      preferredGeometry === 'all' || preferredGeometry === 'line' ? u.lines : [];
+    const usePoints =
+      preferredGeometry === 'all' || preferredGeometry === 'point' ? u.points : [];
+
+    const totalSelected = usePolys.length + useLines.length + usePoints.length;
+    if (totalSelected === 0) {
+      if (parsedList.length === 1) {
+        const typeLabel =
+          preferredGeometry === 'point'
+            ? 'Point'
+            : preferredGeometry === 'line'
+            ? 'Line'
+            : preferredGeometry === 'polygon'
+            ? 'Polygon'
+            : 'GIS';
+        return {
+          ok: false,
+          errorSomali: `Faylka "${rawFile.fileName}" lagama helin wax ${typeLabel} geometry ah. Hubi nooca faylka ama dooro "Dhammaan (All)".`,
+        };
+      }
+      continue;
+    }
+
+    const getFeatLabel = (props: Record<string, unknown>) => {
+      const v = props.name ?? props.Name ?? props.magaca ?? props.label ?? props.id ?? props.ID;
+      return v !== undefined && v !== null && String(v).trim() !== ''
+        ? `${cleanBase}: ${String(v).trim()}`
+        : cleanBase;
+    };
+
+    const kindsCount =
+      (usePolys.length > 0 ? 1 : 0) + (useLines.length > 0 ? 1 : 0) + (usePoints.length > 0 ? 1 : 0);
+    const geometryKind: ExtraGeoJsonOverlayLayer['geometryKind'] =
+      kindsCount > 1
+        ? 'mixed'
+        : usePolys.length > 0
+        ? 'polygon'
+        : useLines.length > 0
+        ? 'line'
+        : 'point';
+
+    const layerColor = colorHex || EXTRA_LAYER_PALETTE[(baseIdx + i) % EXTRA_LAYER_PALETTE.length];
+    createdLayers.push({
+      id: `gis_layer_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 6)}`,
+      name: cleanBase,
+      colorHex: layerColor,
+      featureCount: totalSelected,
+      geometryKind,
+      sourceType: 'imported_layer',
+      skipBoundaryClip: true,
+      polygonsLonLat: usePolys.map((p) => ({ ring: p.ringRaw, label: getFeatLabel(p.properties) })),
+      linesLonLat: useLines.map((l) => ({ coords: l.coordsRaw, label: getFeatLabel(l.properties) })),
+      pointsLonLat: usePoints.map((pt) => ({ coord: pt.coordRaw, label: getFeatLabel(pt.properties) })),
+    });
+  }
+
+  if (createdLayers.length === 0) {
+    return {
+      ok: false,
+      errorSomali: 'Faylasha la doortay lagama helin wax Point, Line, ama Polygon ah.',
+    };
+  }
+
+  const nextExtras = [...(previousState.extraOverlayLayers || []), ...createdLayers];
+  const totalFeats = createdLayers.reduce((s, l) => s + l.featureCount, 0);
+  const summaryMessage = `${createdLayers.length} GIS Layer (${totalFeats} feature) ayaa lagu soo daray mashruuca hadda furan.`;
+
+  const nextState: LandSubdivisionState = {
+    ...previousState,
+    extraOverlayLayers: nextExtras,
+    auditHistory: [
+      createAuditEntry('geojson_import', `Import Layer: ${createdLayers.map((l) => `${l.name} (${l.geometryKind}, ${l.featureCount})`).join(', ')}`),
+      ...(previousState.auditHistory || []).slice(0, 49),
+    ],
+  };
+
+  return { ok: true, nextState, createdLayers, summaryMessage };
+}
+
+export function buildManualDrawnExtraOverlayLayer(params: {
+  geometryType: 'point' | 'line' | 'polygon';
+  latLngs: [number, number][];
+  layerName?: string;
+  colorHex?: string;
+  previousState: LandSubdivisionState;
+}):
+  | {
+      ok: true;
+      nextState: LandSubdivisionState;
+      createdLayer: ExtraGeoJsonOverlayLayer;
+    }
+  | { ok: false; errorSomali: string } {
+  const { geometryType, latLngs, layerName, colorHex, previousState } = params;
+  const minPts = geometryType === 'point' ? 1 : geometryType === 'line' ? 2 : 3;
+  if (!Array.isArray(latLngs) || latLngs.length < minPts) {
+    return {
+      ok: false,
+      errorSomali: `Fadlan khariidadda ku sawir ugu yaraan ${minPts} qodob ka hor intaadan keydin.`,
+    };
+  }
+
+  const existingCount = previousState.extraOverlayLayers?.length || 0;
+  const defaultName =
+    geometryType === 'point'
+      ? `Dhibic Gacan ${existingCount + 1}`
+      : geometryType === 'line'
+      ? `Xariiq Gacan ${existingCount + 1}`
+      : `Polygon Gacan ${existingCount + 1}`;
+  const cleanName = (layerName || '').trim() || defaultName;
+  const resolvedColor =
+    colorHex ||
+    (geometryType === 'point'
+      ? '#F59E0B'
+      : geometryType === 'line'
+      ? '#38BDF8'
+      : '#A855F7');
+
+  const lonLatCoords: Point2D[] = latLngs
+    .filter(([lat, lng]) => Number.isFinite(lat) && Number.isFinite(lng))
+    .map(([lat, lng]) => [lng, lat]);
+
+  const createdLayer: ExtraGeoJsonOverlayLayer = {
+    id: `manual_${geometryType}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: cleanName,
+    colorHex: resolvedColor,
+    featureCount: geometryType === 'point' ? lonLatCoords.length : 1,
+    geometryKind: geometryType,
+    sourceType: 'manual_draw',
+    skipBoundaryClip: true,
+    polygonsLonLat:
+      geometryType === 'polygon' ? [{ ring: lonLatCoords, label: cleanName }] : [],
+    linesLonLat:
+      geometryType === 'line' ? [{ coords: lonLatCoords, label: cleanName }] : [],
+    pointsLonLat:
+      geometryType === 'point'
+        ? lonLatCoords.map((pt, idx) => ({
+            coord: pt,
+            label: lonLatCoords.length > 1 ? `${cleanName} #${idx + 1}` : cleanName,
+          }))
+        : [],
+  };
+
+  const nextState: LandSubdivisionState = {
+    ...previousState,
+    extraOverlayLayers: [...(previousState.extraOverlayLayers || []), createdLayer],
+    auditHistory: [
+      createAuditEntry(
+        'metadata_update',
+        `Manual Drawing (${geometryType}): Lakabka "${cleanName}" (${createdLayer.featureCount} feature) waa la keydiyey.`
+      ),
+      ...(previousState.auditHistory || []).slice(0, 49),
+    ],
+  };
+
+  return { ok: true, nextState, createdLayer };
+}
+

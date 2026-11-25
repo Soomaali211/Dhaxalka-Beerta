@@ -332,11 +332,29 @@ export function hydrateSavedCasesArray(rawList: any): SavedInheritanceCase[] {
       clippedPlotsCount: Number(raw.clippedPlotsCount || 0),
       landSubdivisionSnapshot:
         hasMap || hasAnySubdivisionLayers(snap) ? snap : createEmptyLandSubdivisionState(),
+      visibleOnMap:
+        typeof raw.visibleOnMap === 'boolean' ? raw.visibleOnMap : undefined,
       changeHistory: Array.isArray(raw.changeHistory) ? raw.changeHistory : [],
     });
   });
 
   return hydrated;
+}
+
+/**
+ * Resolves whether a saved project/design should be displayed on the Khariidad map.
+ * Explicit `visibleOnMap` boolean always takes precedence; legacy cases without the flag
+ * default to visible only when they are the currently active case.
+ */
+export function isCaseVisibleOnMap(
+  c: Pick<SavedInheritanceCase, 'id' | 'visibleOnMap'> | null | undefined,
+  activeCaseId?: string
+): boolean {
+  if (!c) return false;
+  if (typeof c.visibleOnMap === 'boolean') {
+    return c.visibleOnMap;
+  }
+  return Boolean(activeCaseId && c.id === activeCaseId);
 }
 
 /**
@@ -470,6 +488,7 @@ export function createNewManagedCase(params: {
       ? params.explicitlyConfirmedSubdivision?.clippedPlotsCount || 0
       : 0,
     landSubdivisionSnapshot: isolatedSubState,
+    visibleOnMap: true,
     changeHistory: [initialLog],
   };
 

@@ -296,3 +296,10 @@ export interface PrintLayoutDocument {
 }
 
 export type PrintExportFormat = 'pdf' | 'png' | 'jpg' | 'svg';
+
+export type PdfExportMode = 'vector' | 'raster';
+
+export interface PdfExportQualityOptions {
+  mode: PdfExportMode;
+  dpi: 300 | 600;
+}

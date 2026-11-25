@@ -1,7 +1,9 @@
 /**
  * Pure TypeScript Multi-Page PDF 1.4 Binary Writer.
- * Embeds crisp rendered page JPEG bitstreams at exact millimeter-to-point dimensions
- * (1 mm = 72 / 25.4 pt) with zero external library dependencies and 100% offline/APK reliability.
+ * Supports BOTH:
+ * 1) High-resolution Raster pages (`buildMultiPagePdfBytes`)
+ * 2) True Vector + Type1 Font + Embedded Image PDF pages (`buildVectorMultiPagePdfBytes`)
+ * at exact millimeter-to-point dimensions (1 mm = 72 / 25.4 pt) with zero external dependencies.
  */
 
 export interface PdfRasterPageInput {
@@ -12,9 +14,30 @@ export interface PdfRasterPageInput {
   jpegBytes: Uint8Array;
 }
 
-const MM_TO_PT = 72 / 25.4;
+export interface PdfEmbeddedJpegImage {
+  resourceName: string; // e.g. 'Im0'
+  pixelWidth: number;
+  pixelHeight: number;
+  jpegBytes: Uint8Array;
+}
 
-function encodeAscii(str: string): Uint8Array {
+export interface PdfExtGStateEntry {
+  resourceName: string; // e.g. 'GS0'
+  fillAlpha: number;
+  strokeAlpha: number;
+}
+
+export interface PdfVectorPageInput {
+  widthMm: number;
+  heightMm: number;
+  contentStreamBytes: Uint8Array;
+  images: PdfEmbeddedJpegImage[];
+  extGStates: PdfExtGStateEntry[];
+}
+
+export const PDF_MM_TO_PT = 72 / 25.4;
+
+export function encodeAscii(str: string): Uint8Array {
   const bytes = new Uint8Array(str.length);
   for (let i = 0; i < str.length; i++) {
     bytes[i] = str.charCodeAt(i) & 0xff;
@@ -61,8 +84,8 @@ export function buildMultiPagePdfBytes(pages: PdfRasterPageInput[]): Uint8Array 
     const pageId = 3 + i * 3;
     const contentId = 4 + i * 3;
     const imgId = 5 + i * 3;
-    const wPt = +(Math.max(10, p.widthMm) * MM_TO_PT).toFixed(2);
-    const hPt = +(Math.max(10, p.heightMm) * MM_TO_PT).toFixed(2);
+    const wPt = +(Math.max(10, p.widthMm) * PDF_MM_TO_PT).toFixed(2);
+    const hPt = +(Math.max(10, p.heightMm) * PDF_MM_TO_PT).toFixed(2);
 
     const contentStreamStr = `q\n${wPt} 0 0 ${hPt} 0 0 cm\n/Im0 Do\nQ\n`;
 
@@ -85,6 +108,113 @@ export function buildMultiPagePdfBytes(pages: PdfRasterPageInput[]): Uint8Array 
     objectChunks[imgId] = combinedImg;
   });
 
+  return assemblePdfFromObjectChunks(objectChunks, totalObjects);
+}
+
+/**
+ * Builds a True Vector Multi-Page PDF 1.4 document with standard WinAnsi Type1 fonts
+ * (Helvetica, Helvetica-Bold, Helvetica-Oblique, Courier, Courier-Bold),
+ * ExtGState alpha dictionaries, native vector geometry streams, and optional DCTDecode JPEG XObjects.
+ */
+export function buildVectorMultiPagePdfBytes(pages: PdfVectorPageInput[]): Uint8Array {
+  if (pages.length === 0) {
+    throw new Error('Cannot build Vector PDF with zero pages.');
+  }
+
+  // Object IDs 1 = Catalog, 2 = Pages, 3..7 = Shared Standard Type1 Fonts
+  const FONT_DEFS = [
+    { id: 3, res: 'F1', baseFont: 'Helvetica' },
+    { id: 4, res: 'F2', baseFont: 'Helvetica-Bold' },
+    { id: 5, res: 'F3', baseFont: 'Helvetica-Oblique' },
+    { id: 6, res: 'F4', baseFont: 'Courier' },
+    { id: 7, res: 'F5', baseFont: 'Courier-Bold' },
+  ];
+
+  const dynamicChunks: { id: number; data: Uint8Array }[] = [];
+  let nextObjId = 8;
+
+  const pageObjIds: number[] = [];
+
+  for (const page of pages) {
+    const pageId = nextObjId++;
+    const contentId = nextObjId++;
+    pageObjIds.push(pageId);
+
+    const xObjRefs: string[] = [];
+    for (const img of page.images) {
+      const imgId = nextObjId++;
+      xObjRefs.push(`/${img.resourceName} ${imgId} 0 R`);
+      const imgHeader = encodeAscii(
+        `${imgId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${Math.max(1, Math.round(img.pixelWidth))} /Height ${Math.max(1, Math.round(img.pixelHeight))} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.jpegBytes.length} >>\nstream\n`
+      );
+      const imgFooter = encodeAscii('\nendstream\nendobj\n');
+      const combinedImg = new Uint8Array(imgHeader.length + img.jpegBytes.length + imgFooter.length);
+      combinedImg.set(imgHeader, 0);
+      combinedImg.set(img.jpegBytes, imgHeader.length);
+      combinedImg.set(imgFooter, imgHeader.length + img.jpegBytes.length);
+      dynamicChunks.push({ id: imgId, data: combinedImg });
+    }
+
+    const gsRefs: string[] = [];
+    for (const gs of page.extGStates) {
+      const gsId = nextObjId++;
+      gsRefs.push(`/${gs.resourceName} ${gsId} 0 R`);
+      dynamicChunks.push({
+        id: gsId,
+        data: encodeAscii(
+          `${gsId} 0 obj\n<< /Type /ExtGState /ca ${gs.fillAlpha.toFixed(3)} /CA ${gs.strokeAlpha.toFixed(3)} >>\nendobj\n`
+        ),
+      });
+    }
+
+    const wPt = +(Math.max(10, page.widthMm) * PDF_MM_TO_PT).toFixed(2);
+    const hPt = +(Math.max(10, page.heightMm) * PDF_MM_TO_PT).toFixed(2);
+    const fontResStr = FONT_DEFS.map((f) => `/${f.res} ${f.id} 0 R`).join(' ');
+    const xObjPart = xObjRefs.length > 0 ? ` /XObject << ${xObjRefs.join(' ')} >>` : '';
+    const gsPart = gsRefs.length > 0 ? ` /ExtGState << ${gsRefs.join(' ')} >>` : '';
+
+    dynamicChunks.push({
+      id: pageId,
+      data: encodeAscii(
+        `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${wPt} ${hPt}] /Resources << /Font << ${fontResStr} >>${xObjPart}${gsPart} >> /Contents ${contentId} 0 R >>\nendobj\n`
+      ),
+    });
+
+    const streamHeader = encodeAscii(
+      `${contentId} 0 obj\n<< /Length ${page.contentStreamBytes.length} >>\nstream\n`
+    );
+    const streamFooter = encodeAscii('\nendstream\nendobj\n');
+    const combinedStream = new Uint8Array(
+      streamHeader.length + page.contentStreamBytes.length + streamFooter.length
+    );
+    combinedStream.set(streamHeader, 0);
+    combinedStream.set(page.contentStreamBytes, streamHeader.length);
+    combinedStream.set(streamFooter, streamHeader.length + page.contentStreamBytes.length);
+    dynamicChunks.push({ id: contentId, data: combinedStream });
+  }
+
+  const totalObjects = nextObjId - 1;
+  const objectChunks: Uint8Array[] = new Array(totalObjects + 1);
+  objectChunks[1] = encodeAscii('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  objectChunks[2] = encodeAscii(
+    `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`
+  );
+  for (const f of FONT_DEFS) {
+    objectChunks[f.id] = encodeAscii(
+      `${f.id} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /${f.baseFont} /Encoding /WinAnsiEncoding >>\nendobj\n`
+    );
+  }
+  for (const chunk of dynamicChunks) {
+    objectChunks[chunk.id] = chunk.data;
+  }
+
+  return assemblePdfFromObjectChunks(objectChunks, totalObjects);
+}
+
+function assemblePdfFromObjectChunks(
+  objectChunks: Uint8Array[],
+  totalObjects: number
+): Uint8Array {
   const header = encodeAscii('%PDF-1.4\n%\xE2\xE3\xCF\xD3\n');
   const offsets: number[] = [0];
   let cursor = header.length;

@@ -17,6 +17,7 @@ import {
   Save,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   Undo2,
   Unlock,
@@ -29,6 +30,7 @@ import { LandSubdivisionState, SubdivisionComputationResult } from '../types/lan
 import {
   LayoutElement,
   MapFrameElement,
+  PdfExportQualityOptions,
   PrintExportFormat,
   PrintLayoutDocument,
   PrintPageConfig,
@@ -73,6 +75,7 @@ import {
   resolveProjectGisData,
 } from '../utils/printLayoutSvgEngine';
 import { LayoutCanvasTool, PrintLayoutPageView } from './PrintLayoutPageView';
+import { PrintLayoutGisAnalysisModal } from './PrintLayoutGisAnalysisModal';
 import {
   LeftPanelTab,
   PrintLayoutExportModal,
@@ -184,6 +187,11 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
   const [moreModalTab, setMoreModalTab] = useState<'page' | 'layouts'>('page');
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
   const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [isGisAnalysisOpen, setIsGisAnalysisOpen] = useState<boolean>(false);
+  const [selectedPdfOptions, setSelectedPdfOptions] = useState<PdfExportQualityOptions>({
+    mode: 'vector',
+    dpi: 300,
+  });
 
   const canvasViewportRef = useRef<HTMLDivElement | null>(null);
   const [viewportWidthPx, setViewportWidthPx] = useState<number>(360);
@@ -467,12 +475,47 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
     onNotify('Waa la Kaydiyey', `Layout-ka "${doc.name}" waxaa lagu kaydiyey Kaydka Layouts-ka.`);
   };
 
-  const handleExportFormat = async (format: PrintExportFormat) => {
+  const handleInsertReportElements = (
+    elements: LayoutElement[],
+    addNewPageFirst: boolean
+  ) => {
+    if (addNewPageFirst) {
+      const nextIdx = doc.pages.length + 1;
+      const newPage = {
+        id: `page_${Date.now().toString(36)}_${nextIdx}`,
+        name: `GIS Warbixin ${nextIdx}`,
+      };
+      const rebound = elements.map((el) => ({ ...el, pageId: newPage.id }));
+      commitDoc({
+        ...doc,
+        pages: [...doc.pages, newPage],
+        elements: [...doc.elements, ...rebound],
+      });
+      setActivePageId(newPage.id);
+      setSelectedElementId(rebound[0]?.id || null);
+      return;
+    }
+    const rebound = elements.map((el) => ({ ...el, pageId: resolvedPageId }));
+    commitDoc({
+      ...doc,
+      elements: [...doc.elements, ...rebound],
+    });
+    setSelectedElementId(rebound[0]?.id || null);
+  };
+
+  const handleExportFormat = async (
+    format: PrintExportFormat,
+    pdfOptions?: PdfExportQualityOptions
+  ) => {
     setIsExporting(true);
     try {
       let filename = '';
       if (format === 'pdf') {
-        filename = await exportPrintLayoutPdf(doc, renderContext);
+        filename = await exportPrintLayoutPdf(
+          doc,
+          renderContext,
+          pdfOptions || selectedPdfOptions
+        );
       } else if (format === 'svg') {
         filename = await exportPrintLayoutSvg(doc, renderContext, resolvedPageId);
       } else {
@@ -584,7 +627,7 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
           </button>
         </div>
 
-        {/* Multi-page switcher (+ Bog) & Automatic Generator Map button */}
+        {/* Multi-page switcher (+ Bog), Automatic Generator Map & GIS Analysis buttons */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
           <button
             type="button"
@@ -595,6 +638,16 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
           >
             <Wand2 className="w-3.5 h-3.5 stroke-[2.3]" />
             <span>Automatic Generator Map</span>
+          </button>
+          <button
+            type="button"
+            data-testid="gis-analysis-btn"
+            onClick={() => setIsGisAnalysisOpen(true)}
+            title="14 Qalab oo Falanqayn GIS ah (Distance, Buffer, Overlay, Area, Coverage, Statistics, Validation, Network, Terrain, Charts, Thematic & Report)"
+            className="px-2.5 py-1 rounded-xl bg-[#38bdf8] hover:bg-[#0ea5e9] text-[#060d18] text-[10px] font-black whitespace-nowrap flex items-center gap-1 shadow-sm cursor-pointer shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5 stroke-[2.3]" />
+            <span>GIS Analysis</span>
           </button>
           <div className="flex items-center gap-1 shrink-0">
             {doc.pages.map((pg, idx) => (
@@ -1182,9 +1235,33 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
         isOpen={isExportModalOpen}
         isExporting={isExporting}
         doc={doc}
+        pdfOptions={selectedPdfOptions}
+        onChangePdfOptions={setSelectedPdfOptions}
         onClose={() => setIsExportModalOpen(false)}
         onExportFormat={handleExportFormat}
       />
+
+      {/* Standalone GIS Analysis Studio Modal (14 Tools) */}
+      {(() => {
+        const activeProj = resolveProjectGisData(
+          activeMapFrame?.projectId || activeCaseId,
+          renderContext
+        );
+        return (
+          <PrintLayoutGisAnalysisModal
+            isOpen={isGisAnalysisOpen}
+            doc={doc}
+            activePageId={resolvedPageId}
+            savedCase={activeProj.savedCase}
+            subdivisionState={activeProj.state}
+            subdivisionResult={activeProj.result}
+            onClose={() => setIsGisAnalysisOpen(false)}
+            onInsertElement={handleInsertElement}
+            onInsertReportElements={handleInsertReportElements}
+            onNotify={onNotify}
+          />
+        );
+      })()}
     </div>
   );
 };

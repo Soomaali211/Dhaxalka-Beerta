@@ -42,6 +42,7 @@ import {
   PageOrientation,
   PageSizePreset,
   PageUnit,
+  PdfExportQualityOptions,
   PrintExportFormat,
   PrintLayoutDocument,
   PrintPageConfig,
@@ -2746,19 +2747,46 @@ interface ExportSheetModalProps {
   isOpen: boolean;
   isExporting: boolean;
   doc: PrintLayoutDocument;
+  pdfOptions: PdfExportQualityOptions;
+  onChangePdfOptions: (next: PdfExportQualityOptions) => void;
   onClose: () => void;
-  onExportFormat: (format: PrintExportFormat) => void;
+  onExportFormat: (format: PrintExportFormat, pdfOptions?: PdfExportQualityOptions) => void;
 }
 
 export const PrintLayoutExportModal: React.FC<ExportSheetModalProps> = ({
   isOpen,
   isExporting,
   doc,
+  pdfOptions,
+  onChangePdfOptions,
   onClose,
   onExportFormat,
 }) => {
   if (!isOpen) return null;
   const dims = getPageDimensionsMm(doc.pageConfig);
+
+  const pdfPresets: { label: string; sub: string; value: PdfExportQualityOptions }[] = [
+    {
+      label: 'Vector + 300 DPI',
+      sub: 'Vector dhab ah (Qoraal & Xuduudo cad)',
+      value: { mode: 'vector', dpi: 300 },
+    },
+    {
+      label: 'Vector + 600 DPI',
+      sub: 'Vector + Basemap aad u sarreeya',
+      value: { mode: 'vector', dpi: 600 },
+    },
+    {
+      label: 'Raster 300 DPI',
+      sub: 'Daabacaad Sawir Tayaysan (300 DPI)',
+      value: { mode: 'raster', dpi: 300 },
+    },
+    {
+      label: 'Raster 600 DPI',
+      sub: 'Daabacaad Ultra-HD (600 DPI)',
+      value: { mode: 'raster', dpi: 600 },
+    },
+  ];
 
   const formats: {
     id: PrintExportFormat;
@@ -2769,13 +2797,13 @@ export const PrintLayoutExportModal: React.FC<ExportSheetModalProps> = ({
     {
       id: 'pdf',
       title: 'PDF Document (.pdf)',
-      desc: `Dhammaan ${doc.pages.length} bog oo daabacaad toos ah (${Math.round(dims.widthMm)}×${Math.round(dims.heightMm)} mm)`,
-      badge: 'DAABACAAD',
+      desc: `${pdfOptions.mode === 'vector' ? 'Vector PDF' : 'Raster PDF'} · ${pdfOptions.dpi} DPI · ${doc.pages.length} bog (${Math.round(dims.widthMm)}×${Math.round(dims.heightMm)} mm)`,
+      badge: `${pdfOptions.mode === 'vector' ? 'VECTOR' : 'RASTER'} ${pdfOptions.dpi}`,
     },
     {
       id: 'png',
       title: 'PNG Sawir Tayaysan (.png)',
-      desc: 'Sawir nadiif ah oo high-resolution ah',
+      desc: 'Sawir nadiif ah oo 300 DPI high-resolution ah',
       badge: 'RASTER',
     },
     {
@@ -2817,13 +2845,46 @@ export const PrintLayoutExportModal: React.FC<ExportSheetModalProps> = ({
           </button>
         </div>
 
+        {/* High-Quality PDF Mode & DPI Presets */}
+        <div
+          data-testid="pdf-quality-selector"
+          className="p-2.5 rounded-2xl bg-[#0d1729] border border-[#223250] space-y-1.5"
+        >
+          <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#38bdf8]">
+            Tayada PDF (True Vector & High-DPI)
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {pdfPresets.map((preset) => {
+              const selected =
+                pdfOptions.mode === preset.value.mode && pdfOptions.dpi === preset.value.dpi;
+              return (
+                <button
+                  key={preset.label}
+                  type="button"
+                  data-testid={`pdf-preset-${preset.value.mode}-${preset.value.dpi}`}
+                  onClick={() => onChangePdfOptions(preset.value)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[#22c55e]/15 border-[#22c55e] text-[#e8eef7]'
+                      : 'bg-[#111b2e] border-[#223250] text-[#a9b8d0] hover:border-[#38bdf8]/60'
+                  }`}
+                >
+                  <div className="text-[11px] font-black">{preset.label}</div>
+                  <div className="text-[9px] opacity-80 truncate">{preset.sub}</div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div className="space-y-2">
           {formats.map((f) => (
             <button
               key={f.id}
               type="button"
               disabled={isExporting}
-              onClick={() => onExportFormat(f.id)}
+              data-testid={`export-format-${f.id}-btn`}
+              onClick={() => onExportFormat(f.id, f.id === 'pdf' ? pdfOptions : undefined)}
               className="w-full min-h-[54px] rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/70 px-3.5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
             >
               <div className="min-w-0">

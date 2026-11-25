@@ -56,6 +56,7 @@ import {
   hasAnySubdivisionLayers,
   hydrateCaseSubdivisionSnapshot,
   hydrateSavedCasesArray,
+  isCaseVisibleOnMap,
 } from './utils/caseManagementEngine';
 import {
   CaseWorkspaceSnapshot,
@@ -192,6 +193,7 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
         .halfPlotsCount,
       clippedPlotsCount: initSubRes?.halfPlotSummary?.boundaryClippedPlotsCount || 0,
       landSubdivisionSnapshot: cloneSubdivisionStateIsolated(initialSubdivision),
+      visibleOnMap: true,
       changeHistory: [
         {
           id: 'chg_bootstrap_1',
@@ -217,6 +219,14 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
     }
   } catch {
     // ignore storage errors
+  }
+
+  const hasAnyExplicitMapFlag = loadedCases.some((c) => typeof c.visibleOnMap === 'boolean');
+  if (!hasAnyExplicitMapFlag && selectedCase) {
+    loadedCases = loadedCases.map((c) =>
+      c.id === selectedCase.id ? { ...c, visibleOnMap: true } : { ...c, visibleOnMap: false }
+    );
+    selectedCase = loadedCases.find((c) => c.id === selectedCase.id) || selectedCase;
   }
 
   return {
@@ -715,10 +725,13 @@ export default function App() {
     [currency]
   );
 
-  // Switch cleanly to a saved geographic project and open KHARIIDAD
+  // Switch cleanly to a saved geographic project and open KHARIIDAD (preserves multi-selected co-visible designs)
   const handleSelectSavedCase = useCallback(
     (sc: SavedInheritanceCase) => {
       loadProjectStateOnly(sc);
+      setSavedCases((prev) =>
+        prev.map((c) => (c.id === sc.id ? { ...c, visibleOnMap: true } : c))
+      );
       setActiveDestination('khariidad');
       showToast(
         `Khariidad La Furay · ${sc.referenceNumber}`,
@@ -726,6 +739,61 @@ export default function App() {
       );
     },
     [loadProjectStateOnly, showToast]
+  );
+
+  const handleToggleProjectVisibleOnMap = useCallback(
+    (projectId: string, nextVisible?: boolean) => {
+      const target = savedCases.find((c) => c.id === projectId);
+      if (!target) return;
+      const resolvedNext =
+        typeof nextVisible === 'boolean'
+          ? nextVisible
+          : !isCaseVisibleOnMap(target, activeCaseId);
+
+      setSavedCases((prev) =>
+        prev.map((c) => {
+          if (c.id === projectId) {
+            return { ...c, visibleOnMap: resolvedNext };
+          }
+          if (typeof c.visibleOnMap !== 'boolean') {
+            return { ...c, visibleOnMap: isCaseVisibleOnMap(c, activeCaseId) };
+          }
+          return c;
+        })
+      );
+
+      showToast(
+        resolvedNext ? 'Khariidadda Waa Lagu Daray' : 'Khariidadda Waa Laga Qariyey',
+        resolvedNext
+          ? `"${target.caseName}" hadda wuxuu ka muuqanayaa qaybta Khariidadda.`
+          : `"${target.caseName}" hadda kama muuqdo qaybta Khariidadda.`
+      );
+    },
+    [activeCaseId, savedCases, showToast]
+  );
+
+  const handleSetProjectsVisibleOnMap = useCallback(
+    (projectIds: string[], visible: boolean) => {
+      const idSet = new Set(projectIds);
+      setSavedCases((prev) =>
+        prev.map((c) => {
+          if (idSet.has(c.id)) {
+            return { ...c, visibleOnMap: visible };
+          }
+          if (typeof c.visibleOnMap !== 'boolean') {
+            return { ...c, visibleOnMap: isCaseVisibleOnMap(c, activeCaseId) };
+          }
+          return c;
+        })
+      );
+      showToast(
+        visible ? 'Nashqado Badan Waa La Daaray' : 'Khariidadda Waa La Nadiifiyey',
+        visible
+          ? `${projectIds.length} nashqadood ayaa loo daaray inay ka wada muuqdaan Khariidadda.`
+          : 'Dhammaan nashqadaha la doortay waa laga qariyey Khariidadda.'
+      );
+    },
+    [activeCaseId, showToast]
   );
 
   const handleOpenProjectByIdOnMap = useCallback(
@@ -900,6 +968,7 @@ export default function App() {
         savedAt: nowIso,
         updatedAt: nowIso,
         landSubdivisionSnapshot: clonedSub,
+        visibleOnMap: false,
         changeHistory: [
           {
             id: `chg_${Date.now()}_dup`,
@@ -1113,7 +1182,12 @@ export default function App() {
       ),
     }));
 
-    setSavedCases(nextSavedCases);
+    const normalizedRestoredCases = nextSavedCases.map((c) =>
+      c.id === targetCase.id && typeof c.visibleOnMap !== 'boolean'
+        ? { ...c, visibleOnMap: true }
+        : c
+    );
+    setSavedCases(normalizedRestoredCases);
     setActiveCaseId(targetCase.id);
     setHeirsInput(nextHeirs);
     setAssets(nextAssets);
@@ -1504,6 +1578,7 @@ export default function App() {
               selectedTargetScope={selectedTargetScope}
               onSelectTargetScope={setSelectedTargetScope}
               onSelectSavedCase={handleSelectSavedCase}
+              onToggleProjectMapVisibility={handleToggleProjectVisibleOnMap}
               onCreateProject={handleCreateProjectFromMap}
               onLoadSampleFarmForActiveCase={handleLoadSampleFarmForActiveCase}
               onUploadGeoJsonFile={handleQuickGeoJsonUploadFromDashboard}
@@ -1550,6 +1625,8 @@ export default function App() {
               allPrintLayouts={allPrintLayouts}
               onOpenProjectOnMap={handleOpenProjectByIdOnMap}
               onOpenProjectInPrintLayout={handleOpenProjectInPrintLayout}
+              onToggleProjectMapVisibility={handleToggleProjectVisibleOnMap}
+              onSetProjectsMapVisibility={handleSetProjectsVisibleOnMap}
               onCreateNewProject={handleOpenCreateNewProjectDialog}
               onDuplicateProject={handleDuplicateProject}
               onRenameOrEditProject={handleRenameOrEditProject}

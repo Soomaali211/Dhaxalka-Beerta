@@ -5,9 +5,11 @@ import {
   Download,
   Edit3,
   Eye,
+  EyeOff,
   FileText,
   FolderOpen,
   Grid,
+  Layers,
   List as ListIcon,
   Map as MapIcon,
   Plus,
@@ -19,13 +21,17 @@ import {
 import { CaseLifecycleStatus, SavedInheritanceCase } from '../types/inheritance';
 import { LandSubdivisionState, SubdivisionComputationResult } from '../types/landSubdivision';
 import { PrintLayoutDocument } from '../types/printLayout';
-import { CASE_STATUS_METADATA, doesCaseHoldImportantData } from '../utils/caseManagementEngine';
+import {
+  CASE_STATUS_METADATA,
+  doesCaseHoldImportantData,
+  isCaseVisibleOnMap,
+} from '../utils/caseManagementEngine';
 import { exportAndDownloadProjectGis, StorageExportFormat } from '../utils/gisProjectExporter';
 import { generateProjectThumbnailSvg, svgToDataUrl } from '../utils/mapThumbnailGenerator';
 import { getLayoutsForProject } from '../utils/printLayoutStorage';
 import { computeSavedCaseUnifiedMetrics, computeUnifiedFarmMetrics } from '../utils/unifiedMetrics';
 
-export type KaydFilterMode = 'all' | 'with_map' | 'with_layouts' | 'mapless';
+export type KaydFilterMode = 'all' | 'visible_on_map' | 'with_map' | 'with_layouts' | 'mapless';
 export type KaydSortMode = 'newest' | 'oldest' | 'name_asc' | 'plots_desc';
 
 interface KaydSavedMapsViewProps {
@@ -36,6 +42,8 @@ interface KaydSavedMapsViewProps {
   allPrintLayouts: PrintLayoutDocument[];
   onOpenProjectOnMap: (projectId: string) => void;
   onOpenProjectInPrintLayout: (projectId: string, layoutId?: string) => void;
+  onToggleProjectMapVisibility?: (projectId: string, nextVisible?: boolean) => void;
+  onSetProjectsMapVisibility?: (projectIds: string[], visible: boolean) => void;
   onCreateNewProject: () => void;
   onDuplicateProject: (projectId: string) => void;
   onRenameOrEditProject: (
@@ -58,6 +66,8 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
   allPrintLayouts,
   onOpenProjectOnMap,
   onOpenProjectInPrintLayout,
+  onToggleProjectMapVisibility,
+  onSetProjectsMapVisibility,
   onCreateNewProject,
   onDuplicateProject,
   onRenameOrEditProject,
@@ -100,6 +110,7 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
   const enrichedProjects = useMemo(() => {
     return savedCases.map((c) => {
       const isLive = c.id === activeCaseId;
+      const isVisibleOnMap = isCaseVisibleOnMap(c, activeCaseId);
       const metrics = computeSavedCaseUnifiedMetrics(c, isLive ? liveMetrics : null);
       const layouts = getLayoutsForProject(allPrintLayouts, c.id);
       const thumbSvg = generateProjectThumbnailSvg(
@@ -111,6 +122,7 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
       return {
         record: c,
         isLive,
+        isVisibleOnMap,
         metrics,
         layouts,
         thumbUrl: svgToDataUrl(thumbSvg),
@@ -118,10 +130,16 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
     });
   }, [savedCases, activeCaseId, liveMetrics, liveSubdivisionResult, allPrintLayouts]);
 
+  const visibleOnMapProjects = useMemo(
+    () => enrichedProjects.filter((x) => x.isVisibleOnMap),
+    [enrichedProjects]
+  );
+
   const filteredProjects = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return enrichedProjects
       .filter((item) => {
+        if (filterMode === 'visible_on_map' && !item.isVisibleOnMap) return false;
         if (filterMode === 'with_map' && !item.record.hasMapGeometry) return false;
         if (filterMode === 'mapless' && item.record.hasMapGeometry) return false;
         if (filterMode === 'with_layouts' && item.layouts.length === 0) return false;
@@ -310,6 +328,10 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
             [
               { id: 'all', label: `Dhammaan (${enrichedProjects.length})` },
               {
+                id: 'visible_on_map',
+                label: `Muuqda Khariidadda (${visibleOnMapProjects.length})`,
+              },
+              {
                 id: 'with_map',
                 label: `Khariidad Leh (${enrichedProjects.filter((x) => x.record.hasMapGeometry).length})`,
               },
@@ -337,6 +359,93 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Multi-Design Khariidad Visibility Control Banner */}
+      <div
+        data-testid="kayd-map-visibility-banner"
+        className="rounded-2xl bg-[#0a1220] border border-[#223250] p-3.5 flex flex-col gap-2.5"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#22c55e]/15 border border-[#22c55e]/35 text-[#22c55e] flex items-center justify-center shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs sm:text-sm font-extrabold text-[#e8eef7]">
+                  {`Muuqaalka Khariidadda (${visibleOnMapProjects.length}/${enrichedProjects.length} Nashqadood)`}
+                </h3>
+                {visibleOnMapProjects.length > 1 && (
+                  <span className="px-2 py-0.5 rounded-lg bg-[#22c55e]/20 border border-[#22c55e]/45 text-[10px] font-extrabold text-[#22c55e]">
+                    {`${visibleOnMapProjects.length} Nashqadood Wada Muuqda`}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#a9b8d0] mt-0.5 leading-relaxed">
+                Waad dooran kartaa hal ama dhawr nashqadood oo isku mar ah — nashqadaha aad u daarto{' '}
+                <strong className="text-[#22c55e]">Muuqda</strong> waxay si wadajir ah uga soo muuqanayaan qaybta Khariidadda.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              data-testid="kayd-show-all-map-btn"
+              onClick={() => {
+                const mapIds = enrichedProjects
+                  .filter((x) => x.record.hasMapGeometry)
+                  .map((x) => x.record.id);
+                const targets = mapIds.length > 0 ? mapIds : enrichedProjects.map((x) => x.record.id);
+                onSetProjectsMapVisibility?.(targets, true);
+              }}
+              className="min-h-[34px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/60 text-[11px] font-bold text-[#22c55e] flex items-center gap-1.5 cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Muuji Dhammaan</span>
+            </button>
+            <button
+              type="button"
+              data-testid="kayd-hide-all-map-btn"
+              onClick={() => {
+                onSetProjectsMapVisibility?.(
+                  enrichedProjects.map((x) => x.record.id),
+                  false
+                );
+              }}
+              className="min-h-[34px] px-2.5 rounded-xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-slate-500 text-[11px] font-bold text-[#a9b8d0] hover:text-white flex items-center gap-1.5 cursor-pointer"
+            >
+              <EyeOff className="w-3.5 h-3.5" />
+              <span>Qari Dhammaan</span>
+            </button>
+          </div>
+        </div>
+
+        {visibleOnMapProjects.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#223250]/70">
+            <span className="text-[10px] font-bold uppercase tracking-wide text-[#94A3B8] mr-1">
+              Hadda La Xushay:
+            </span>
+            {visibleOnMapProjects.map((vp) => (
+              <button
+                key={vp.record.id}
+                type="button"
+                onClick={() => onToggleProjectMapVisibility?.(vp.record.id, false)}
+                title={`Ka qari "${vp.record.caseName}" qaybta Khariidadda`}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-[#060d18] border border-[#22c55e]/45 text-[11px] font-bold text-[#e8eef7] hover:border-rose-400/60 cursor-pointer"
+              >
+                <span className="w-2 h-2 rounded-full bg-[#22c55e] shrink-0" />
+                <span className="truncate max-w-[160px]">{vp.record.caseName}</span>
+                <X className="w-3 h-3 text-[#94A3B8]" />
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-xl px-2.5 py-1.5">
+            Hadda wax nashqad ah kama muuqdaan Khariidadda. Daar ugu yaraan hal nashqad si ay uga soo muuqato Khariidadda.
+          </div>
+        )}
       </div>
 
       {/* Empty State */}
@@ -379,14 +488,20 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
               : 'space-y-3'
           }
         >
-          {filteredProjects.map(({ record, isLive, metrics, layouts, thumbUrl }) => {
+          {filteredProjects.map(({ record, isLive, isVisibleOnMap, metrics, layouts, thumbUrl }) => {
             const statusMeta = CASE_STATUS_METADATA[record.status];
             return (
               <article
                 key={record.id}
                 className={`rounded-3xl bg-[#0a1220] border transition-colors overflow-hidden flex ${
                   viewMode === 'list' ? 'flex-col sm:flex-row' : 'flex-col'
-                } ${isLive ? 'border-[#22c55e]/70 shadow-[0_0_24px_rgba(34,197,94,0.12)]' : 'border-[#223250]'}`}
+                } ${
+                  isLive
+                    ? 'border-[#22c55e]/70 shadow-[0_0_24px_rgba(34,197,94,0.12)]'
+                    : isVisibleOnMap
+                    ? 'border-cyan-400/60 shadow-[0_0_18px_rgba(34,211,238,0.08)]'
+                    : 'border-[#223250]'
+                }`}
               >
                 {/* SVG Map Thumbnail Preview */}
                 <div
@@ -398,15 +513,22 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
                   <img
                     src={thumbUrl}
                     alt={`Khariidadda ${record.caseName}`}
-                    className="w-full h-full object-cover"
+                    className={`w-full h-full object-cover transition-opacity ${
+                      isVisibleOnMap ? 'opacity-100' : 'opacity-65'
+                    }`}
                   />
-                  <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                  <div className="absolute top-2 left-2 flex items-center gap-1.5 flex-wrap">
                     <span className="px-2 py-0.5 rounded-lg bg-[#060d18]/90 border border-[#223250] font-mono-numbers text-[10px] font-bold text-[#22c55e]">
                       {record.referenceNumber}
                     </span>
                     {isLive && (
                       <span className="px-2 py-0.5 rounded-lg bg-[#22c55e] text-[#060d18] text-[10px] font-black">
                         FURAN
+                      </span>
+                    )}
+                    {isVisibleOnMap && !isLive && (
+                      <span className="px-2 py-0.5 rounded-lg bg-cyan-400/90 text-[#060d18] text-[10px] font-black">
+                        MUUQDA
                       </span>
                     )}
                   </div>
@@ -435,6 +557,45 @@ export const KaydSavedMapsView: React.FC<KaydSavedMapsViewProps> = ({
                         ? record.linkedGeometrySourceLabel || 'Khariidad GIS'
                         : 'Bilaa khariidad'}
                     </div>
+
+                    {/* Per-Design Khariidad Map Visibility Control (supports multi-design selection) */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isVisibleOnMap}
+                      data-testid={`kayd-map-visibility-toggle-${record.id}`}
+                      onClick={() => onToggleProjectMapVisibility?.(record.id, !isVisibleOnMap)}
+                      className={`w-full min-h-[36px] rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        isVisibleOnMap
+                          ? 'bg-[#22c55e]/12 border-[#22c55e]/55 text-[#e8eef7] hover:bg-[#22c55e]/18'
+                          : 'bg-[#060d18] border-[#223250] text-[#94A3B8] hover:border-slate-500 hover:text-[#e8eef7]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 text-[11px] font-bold">
+                        {isVisibleOnMap ? (
+                          <Eye className="w-3.5 h-3.5 text-[#22c55e] shrink-0" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
+                        )}
+                        <span className="truncate">
+                          {isVisibleOnMap ? 'Khariidadda: Muuqda' : 'Khariidadda: Qarsoon'}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        {isVisibleOnMap && visibleOnMapProjects.length > 1 && (
+                          <span className="text-[9.5px] font-extrabold text-[#22c55e]">
+                            Wada Muuqda
+                          </span>
+                        )}
+                        <span
+                          className={`w-8 h-4.5 rounded-full p-0.5 inline-flex items-center transition-colors ${
+                            isVisibleOnMap ? 'bg-[#22c55e] justify-end' : 'bg-[#1e293b] justify-start'
+                          }`}
+                        >
+                          <span className="w-3.5 h-3.5 rounded-full bg-white shadow-xs" />
+                        </span>
+                      </span>
+                    </button>
 
                     {/* Real Geographic Metrics Row */}
                     <div className="grid grid-cols-3 gap-1.5 pt-1 text-[11px] font-mono-numbers">

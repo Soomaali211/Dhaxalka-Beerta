@@ -572,6 +572,9 @@ export interface ExtraGeoJsonOverlayLayer {
   name: string;
   colorHex: string;
   featureCount: number;
+  geometryKind?: 'point' | 'line' | 'polygon' | 'mixed';
+  sourceType?: 'imported_layer' | 'manual_draw' | 'multi_file';
+  skipBoundaryClip?: boolean;
   polygonsLonLat: { ring: Point2D[]; label?: string }[];
   linesLonLat: { coords: Point2D[]; label?: string }[];
   pointsLonLat: { coord: Point2D; label?: string }[];

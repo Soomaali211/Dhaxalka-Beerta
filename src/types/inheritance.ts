@@ -440,6 +440,8 @@ export interface SavedInheritanceCase {
   clippedPlotsCount?: number;
   /** Strictly isolated per-case GIS subdivision & Half Plot validation state */
   landSubdivisionSnapshot?: unknown;
+  /** Controls whether this design is visible on the Khariidad map (supports showing multiple designs simultaneously) */
+  visibleOnMap?: boolean;
   /** Taariikhda isbeddellada muhiimka ah ee kiiska (Section 1.4) */
   changeHistory: CaseChangeLogEntry[];
 }
