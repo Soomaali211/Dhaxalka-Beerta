@@ -5640,18 +5640,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                     )}
                   </div>
 
-                  {/* Persistent Sample Block Independent Axis & Manual Bearing Control inside Lakabyada */}
-                  {currentHasMap && activeSampleAlignment && (
-                    <div className="pb-2.5 border-b border-current/10">
-                      <SampleBlockAxisControlCard
-                        alignment={activeSampleAlignment}
-                        onAlign={handleAlignToSampleBlock}
-                        isPaperMode={isPaperMode}
-                        onOpenManualDraw={() => handleStartOfficialCreate('sample_block', 'manual')}
-                        onOpenGpsTracking={() => handleStartOfficialCreate('sample_block', 'gps')}
-                      />
-                    </div>
-                  )}
+
 
                   {/* Active Layer Selector for "Zoom Active Layer" */}
                   {currentHasMap && subdivisionResult && (
@@ -7049,6 +7038,16 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
           canUndo={canUndo}
           onUndo={onUndo}
           onNotify={onNotify}
+          activeSampleAlignment={activeSampleAlignment}
+          onAlignToSampleBlock={handleAlignToSampleBlock}
+          onOpenManualDraw={() => {
+            setIsSpecialRoadsOpen(false);
+            handleStartOfficialCreate('sample_block', 'manual');
+          }}
+          onOpenGpsTracking={() => {
+            setIsSpecialRoadsOpen(false);
+            handleStartOfficialCreate('sample_block', 'gps');
+          }}
         />
       )}
     </div>

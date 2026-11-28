@@ -13,6 +13,8 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
+import { SampleBlockAxisControlCard } from './SampleBlockAxisControlCard';
+import { SampleBlockAxisAlignOptions } from '../utils/nashqadWorkflowEngine';
 import {
   LandSubdivisionState,
   SpecialRoadDefinition,
@@ -35,6 +37,10 @@ interface SpecialRoadsManagerModalProps {
   onUndo?: () => void;
   canUndo?: boolean;
   onNotify: (title: string, message: string) => void;
+  activeSampleAlignment?: any;
+  onAlignToSampleBlock?: (options: SampleBlockAxisAlignOptions) => void;
+  onOpenManualDraw?: () => void;
+  onOpenGpsTracking?: () => void;
 }
 
 export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> = ({
@@ -46,6 +52,10 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
   onUndo,
   canUndo = false,
   onNotify,
+  activeSampleAlignment,
+  onAlignToSampleBlock,
+  onOpenManualDraw,
+  onOpenGpsTracking,
 }) => {
   const rawSpecialRoads =
     subdivisionState.specialRoads || subdivisionState.params?.specialRoads || [];
@@ -709,6 +719,22 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
                     : 'Ma jiraan'}
                 </span>
               </p>
+            </div>
+          )}
+
+          {/* Block Alignment & Block Tusaale Axis Control Panel (Relocated from Map Layers) */}
+          {activeSampleAlignment && onAlignToSampleBlock && (
+            <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2">
+              <div className="text-xs font-extrabold text-sky-300">
+                Waafajinta &amp; Sixitaanka Block Tusaale (Axis &amp; Bearing Alignment)
+              </div>
+              <SampleBlockAxisControlCard
+                alignment={activeSampleAlignment}
+                onAlign={onAlignToSampleBlock}
+                isPaperMode={false}
+                onOpenManualDraw={onOpenManualDraw}
+                onOpenGpsTracking={onOpenGpsTracking}
+              />
             </div>
           )}
 

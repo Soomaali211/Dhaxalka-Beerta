@@ -53,6 +53,89 @@ export const SampleBlockAxisControlCard: React.FC<SampleBlockAxisControlCardProp
     () => !compactBanner || (alignment.isLengthAligned && alignment.hasWidthMismatch)
   );
 
+  const [alignmentMode, setAlignmentMode] = useState<'fixed_rotate' | 'free_rotate'>('fixed_rotate');
+  const [rotationDeg, setRotationDeg] = useState<number>(0);
+  const [lengthM, setLengthM] = useState<number>(() => alignment.appliedLengthM || alignment.sampleLengthM || 90);
+  const [widthM, setWidthM] = useState<number>(() => alignment.appliedWidthM || alignment.sampleWidthM || 48);
+
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    mode: 'fixed_rotate' as 'fixed_rotate' | 'free_rotate',
+    rotationDeg: 0,
+    lengthM: alignment.appliedLengthM || alignment.sampleLengthM || 90,
+    widthM: alignment.appliedWidthM || alignment.sampleWidthM || 48,
+  });
+
+  const triggerLivePreview = (rot: number, len: number, wid: number, mode: 'fixed_rotate' | 'free_rotate') => {
+    const fixedL = alignment.sampleLengthM || 90;
+    const fixedW = alignment.sampleWidthM || 48;
+    const curL = mode === 'fixed_rotate' ? fixedL : len;
+    const curW = mode === 'fixed_rotate' ? fixedW : wid;
+
+    const baseW = alignment.sampleWidthBearingDeg || 0;
+    const baseL = alignment.sampleLengthBearingDeg || 90;
+
+    onAlign({
+      mode: 'manual_bearing',
+      manualWidthBearingDeg: wrapDeg180(baseW + rot),
+      manualLengthBearingDeg: wrapDeg180(baseL + rot),
+      manualWidthM: curW,
+      manualLengthM: curL,
+    });
+  };
+
+  const handleRotationInput = (val: number) => {
+    if (!Number.isFinite(val)) return;
+    setRotationDeg(val);
+    triggerLivePreview(val, lengthM, widthM, alignmentMode);
+  };
+
+  const handleLengthInput = (val: number) => {
+    if (!Number.isFinite(val) || val <= 0) return;
+    setLengthM(val);
+    if (alignmentMode === 'free_rotate') {
+      triggerLivePreview(rotationDeg, val, widthM, alignmentMode);
+    }
+  };
+
+  const handleWidthInput = (val: number) => {
+    if (!Number.isFinite(val) || val <= 0) return;
+    setWidthM(val);
+    if (alignmentMode === 'free_rotate') {
+      triggerLivePreview(rotationDeg, lengthM, val, alignmentMode);
+    }
+  };
+
+  const handleApplyChanges = () => {
+    setSavedSnapshot({
+      mode: alignmentMode,
+      rotationDeg,
+      lengthM,
+      widthM,
+    });
+  };
+
+  const handleCancelChanges = () => {
+    setAlignmentMode(savedSnapshot.mode);
+    setRotationDeg(savedSnapshot.rotationDeg);
+    setLengthM(savedSnapshot.lengthM);
+    setWidthM(savedSnapshot.widthM);
+    triggerLivePreview(savedSnapshot.rotationDeg, savedSnapshot.lengthM, savedSnapshot.widthM, savedSnapshot.mode);
+  };
+
+  const handleResetChanges = () => {
+    setAlignmentMode('fixed_rotate');
+    setRotationDeg(0);
+    setLengthM(alignment.sampleLengthM || 90);
+    setWidthM(alignment.sampleWidthM || 48);
+    setSavedSnapshot({
+      mode: 'fixed_rotate',
+      rotationDeg: 0,
+      lengthM: alignment.sampleLengthM || 90,
+      widthM: alignment.sampleWidthM || 48,
+    });
+    triggerLivePreview(0, alignment.sampleLengthM || 90, alignment.sampleWidthM || 48, 'fixed_rotate');
+  };
+
   // Sync manual degree input when applied bearings or selected axis change
   useEffect(() => {
     setManualDegText(
@@ -252,6 +335,180 @@ export const SampleBlockAxisControlCard: React.FC<SampleBlockAxisControlCardProp
           >
             Fadhiisi Ballac
           </button>
+        </div>
+      </div>
+
+      {/* TWO-MODE BLOCK ALIGNMENT SYSTEM (Fixed vs Free Dimensions + Rotation with Live Preview) */}
+      <div className={`rounded-lg border p-2.5 space-y-2.5 ${isPaperMode ? 'bg-sky-50/70 border-sky-300/80' : 'bg-[#0F1B2D]/95 border-[#243449]'}`}>
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 font-extrabold text-sky-300 text-xs">
+            <Compass className="w-4 h-4 shrink-0 text-[#22C55E]" />
+            <span>Labada Hab ee Waafajinta Block (Two-Mode Alignment)</span>
+          </div>
+        </div>
+
+        {/* Mode Selector Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
+          <button
+            type="button"
+            onClick={() => {
+              setAlignmentMode('fixed_rotate');
+              triggerLivePreview(rotationDeg, lengthM, widthM, 'fixed_rotate');
+            }}
+            className={`min-h-[34px] px-2 rounded-lg text-[10.5px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+              alignmentMode === 'fixed_rotate'
+                ? 'bg-[#22C55E] text-[#05130B]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <Lock className="w-3 h-3 shrink-0" />
+            <span>1. Fixed + Rotate</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAlignmentMode('free_rotate');
+              triggerLivePreview(rotationDeg, lengthM, widthM, 'free_rotate');
+            }}
+            className={`min-h-[34px] px-2 rounded-lg text-[10.5px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+              alignmentMode === 'free_rotate'
+                ? 'bg-[#22C55E] text-[#05130B]'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+            <span>2. Free + Rotate</span>
+          </button>
+        </div>
+
+        {/* Mode Description & Inputs */}
+        <div className="space-y-2 pt-1 border-t border-current/10">
+          {alignmentMode === 'fixed_rotate' ? (
+            <div className="space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between text-[#94A3B8]">
+                <span>Cabbirka Rasmiga ah (Locked):</span>
+                <strong className="text-emerald-400 font-mono">
+                  {alignment.sampleLengthM || 90}m × {alignment.sampleWidthM || 48}m
+                </strong>
+              </div>
+              <p className="text-[10px] opacity-75">
+                Dhererka iyo Ballacu waa xidhan yihiin. Waxaad beddeli kartaa oo keliya xagasha wareejinta (Rotation Angle).
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] text-[#94A3B8] mb-0.5">Dherer L (m)</label>
+                <input
+                  type="number"
+                  min={5}
+                  step="any"
+                  value={lengthM}
+                  onChange={(e) => handleLengthInput(parseFloat(e.target.value) || 90)}
+                  className="w-full min-h-[32px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-bold text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-[#94A3B8] mb-0.5">Ballac W (m)</label>
+                <input
+                  type="number"
+                  min={5}
+                  step="any"
+                  value={widthM}
+                  onChange={(e) => handleWidthInput(parseFloat(e.target.value) || 48)}
+                  className="w-full min-h-[32px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-bold text-white tabular-nums focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Rotation Angle Slider & Numeric Input */}
+          <div className="space-y-1 pt-1">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-bold text-[#CBD5E1]">Xagasha Wareejinta (Rotation):</span>
+              <span className="font-black text-amber-300 tabular-nums">{rotationDeg}°</span>
+            </div>
+
+            <input
+              type="range"
+              min={-180}
+              max={180}
+              step={1}
+              value={rotationDeg}
+              onChange={(e) => handleRotationInput(parseFloat(e.target.value) || 0)}
+              aria-label="Block rotation angle slider"
+              className="w-full h-1.5 bg-[#1B2A4A] rounded-lg appearance-none cursor-pointer accent-[#22C55E]"
+            />
+
+            <div className="flex items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                onClick={() => handleRotationInput(rotationDeg - 5)}
+                className="px-2 py-1 rounded bg-[#07101E] border border-[#243449] text-[10px] font-bold text-white hover:bg-[#16263D] cursor-pointer"
+              >
+                −5°
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRotationInput(rotationDeg - 1)}
+                className="px-2 py-1 rounded bg-[#07101E] border border-[#243449] text-[10px] font-bold text-white hover:bg-[#16263D] cursor-pointer"
+              >
+                −1°
+              </button>
+              <input
+                type="number"
+                min={-360}
+                max={360}
+                step={0.5}
+                value={rotationDeg}
+                onChange={(e) => handleRotationInput(parseFloat(e.target.value) || 0)}
+                aria-label="Block rotation angle numeric input"
+                className="w-20 px-2 py-1 rounded bg-[#07101E] border border-sky-400/50 text-center text-xs font-black text-white tabular-nums focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleRotationInput(rotationDeg + 1)}
+                className="px-2 py-1 rounded bg-[#07101E] border border-[#243449] text-[10px] font-bold text-white hover:bg-[#16263D] cursor-pointer"
+              >
+                +1°
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRotationInput(rotationDeg + 5)}
+                className="px-2 py-1 rounded bg-[#07101E] border border-[#243449] text-[10px] font-bold text-white hover:bg-[#16263D] cursor-pointer"
+              >
+                +5°
+              </button>
+            </div>
+          </div>
+
+          {/* Action Footer: Reset, Cancel, Apply (Commit Live Preview) */}
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-current/10">
+            <button
+              type="button"
+              onClick={handleResetChanges}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
+            >
+              Reset
+            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleCancelChanges}
+                className="px-3 py-1.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-300 text-[11px] font-bold cursor-pointer"
+              >
+                Jooji (Cancel)
+              </button>
+              <button
+                type="button"
+                onClick={handleApplyChanges}
+                className="px-3.5 py-1.5 rounded-lg bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-[11px] font-black cursor-pointer shadow-md inline-flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Fadhiisi (Apply)</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 

@@ -1,0 +1,310 @@
+MASTER PROMPT — DHUL QORSHEEYE
+
+Unified Toolbar Architecture & GIS Tools Relocation
+
+ROLE & EXPERTISE
+
+Act as a Senior GIS Software Architect, Professional Cadastral Systems Developer, React/TypeScript Engineer, GIS UI/UX Architect, and Expert Prompt Engineer.
+
+You have extensive experience developing professional land subdivision, cadastral surveying, block planning, plot management, road network management, and GIS-based land administration applications.
+
+You are working on an existing application named DHUL QORSHEEYE.
+
+Your task is to reorganize the existing GIS toolbars and relocate specific tools into their correct management sections without changing their underlying functionality.
+
+---
+
+1. PRIMARY OBJECTIVE
+
+Perform a carefully controlled UI architecture reorganization.
+
+The main objective is to remove the existing Block Alignment and Road Alignment controls from the Map Layers panel and integrate them into the appropriate sections of:
+
+Waddooyinka Gaarka ah & Block Tusaale
+
+This must be a relocation of existing functionality, not a redevelopment of the GIS engine.
+
+There are TWO specific tool groups that must be relocated.
+
+A. BLOCK ALIGNMENT & BLOCK TUSALE
+
+Locate the existing section currently displayed inside the Map Layers panel:
+
+"Blocks & Block Tusaale Waa Is-waafaqsan Yahay"
+
+This is the section shown in the user-provided screenshot, highlighted with a red rectangle.
+
+It contains existing functionality including:
+
+- Block Length (Dherer).
+- Block Width (Ballac).
+- Length Bearing.
+- Width Bearing.
+- Manual Bearing Adjustment.
+- Manual Drawing / Alignment.
+- GPS Tracking.
+- Align Both (Waafaji Labadaba).
+- 90-degree rotation control.
+- Block dimension reference and standard measurements.
+
+Relocate this entire existing section into the Block Tusaale management area.
+
+IMPORTANT:
+Move the entire existing control section, including its inputs, buttons, status indicators, and associated functionality.
+
+Do not recreate a simplified version of these controls.
+
+B. ROAD ALIGNMENT & SPECIAL ROADS
+
+Locate the existing Road Alignment / Road Adjustment functionality currently placed inside the Map Layers panel.
+
+Relocate it into:
+
+Waddooyinka Gaarka ah (Special Roads Manager)
+
+Integrate it with the existing road management controls.
+
+Preserve all existing road-related functionality, including:
+
+- Road Marking.
+- Road Alignment.
+- Road Adjustment.
+- Road Editing.
+- Polygon Road management.
+- LineString Road management.
+- Existing road configuration and related controls.
+
+Do not introduce new road tools.
+
+---
+
+2. TARGET TOOLBAR ARCHITECTURE
+
+Organize the existing controls into the following logical structure:
+
+SECTION 1 — WADDOOYINKA GAARKA AH
+
+This section manages all existing special-road functionality.
+
+Place the existing Road Alignment and Adjustment tools here.
+
+SECTION 2 — BLOCK TUSAALE
+
+This section manages existing block alignment and correction functionality.
+
+Place the complete Blocks & Block Tusaale alignment panel here.
+
+Both sections must be accessible through the existing application interface.
+
+The design should be consistent with the application's existing toolbar architecture.
+
+---
+
+3. MAP LAYERS CLEANUP
+
+After relocation, the Map Layers panel must no longer contain:
+
+- Block Alignment & Block Tusaale management panel.
+- Road Alignment & Adjustment controls.
+
+Map Layers must retain its original layer-management responsibilities.
+
+Preserve all existing Map Layers functionality, including:
+
+- Google Satellite.
+- Esri Satellite.
+- Road Map.
+- Terrain.
+- Layer visibility.
+- Layer selection.
+- Blocks visibility.
+- Plots visibility.
+- Half Plots visibility.
+- Labels and display settings.
+- Existing GIS layer management.
+
+Do not remove, rename, or modify unrelated layer controls.
+
+---
+
+4. CRITICAL FUNCTIONALITY PRESERVATION
+
+This is the most important requirement.
+
+The existing application already has working GIS logic. Your task is to reorganize where users access the tools.
+
+You MUST preserve:
+
+1. Existing GIS Engine.
+2. Existing React components and state management.
+3. Existing event handlers and callbacks.
+4. Existing GPS Tracking implementation.
+5. Existing Bearing calculations.
+6. Existing Block Alignment calculations.
+7. Existing Road Alignment calculations.
+8. Existing Geometry and coordinate operations.
+9. Existing data structures.
+10. Existing project persistence and database integration.
+11. Existing map rendering and layer references.
+12. Existing undo/redo functionality, if implemented.
+
+Do not introduce duplicate implementations.
+
+Where possible, reuse the existing components and their existing state, props, callbacks, references, and event handlers.
+
+If a component must be moved, preserve its dependencies and lifecycle behavior.
+
+Do not break the relationship between the map, GIS layers, Blocks, Plots, and Road geometries.
+
+---
+
+5. UI/UX REQUIREMENTS
+
+The relocated sections must:
+
+- Follow the existing DHUL QORSHEEYE design language.
+- Maintain the existing dark interface and color scheme.
+- Use consistent card styling.
+- Maintain appropriate spacing and visual hierarchy.
+- Work correctly on desktop and mobile.
+- Avoid unnecessary nested panels.
+- Avoid duplicated toolbars.
+- Maintain existing responsive behavior.
+
+Do not redesign unrelated application screens.
+
+---
+
+6. STRICT SCOPE CONTROL
+
+The following changes are NOT authorized:
+
+- Rewriting the GIS Engine.
+- Changing standard Block dimensions.
+- Changing Plot dimensions.
+- Changing road widths.
+- Changing Bearing algorithms.
+- Changing GPS functionality.
+- Changing cadastral calculations.
+- Changing inheritance or land distribution logic.
+- Changing database schemas.
+- Changing authentication.
+- Removing existing features.
+- Adding new features.
+- Replacing existing GIS libraries.
+- Redesigning the entire application.
+
+Only perform the requested toolbar and tool relocation.
+
+---
+
+7. IMPLEMENTATION WORKFLOW
+
+Follow these steps in order.
+
+STEP 1 — CODEBASE INSPECTION
+
+Inspect the existing source code.
+
+Identify:
+
+- Map Layers component.
+- Block Alignment component.
+- Road Alignment component.
+- Special Roads Manager component.
+- Block Tusaale component.
+- Their state dependencies and event handlers.
+
+Do not modify anything before understanding these dependencies.
+
+STEP 2 — COMPONENT RELOCATION
+
+Move the existing Block Alignment panel into Block Tusaale.
+
+Move the existing Road Alignment controls into Special Roads Manager.
+
+Reuse existing implementations instead of creating replacements.
+
+STEP 3 — MAP LAYERS CLEANUP
+
+Remove the relocated controls from Map Layers without affecting the remaining map-layer functionality.
+
+STEP 4 — INTEGRATION
+
+Verify that the relocated controls still communicate correctly with:
+
+- The active map.
+- Existing GIS layers.
+- Block geometries.
+- Road geometries.
+- Existing project state.
+- Existing GPS and Bearing systems.
+
+STEP 5 — RESPONSIVE VERIFICATION
+
+Check the new arrangement on desktop and mobile.
+
+Ensure that no controls are hidden, duplicated, inaccessible, or overflowing.
+
+STEP 6 — REGRESSION TESTING
+
+Verify that all existing functionality still works.
+
+Specifically test:
+
+- Block length adjustment.
+- Block width adjustment.
+- Bearing adjustment.
+- Manual alignment.
+- GPS Tracking.
+- Align Both.
+- 90-degree rotation.
+- Road marking.
+- Road alignment.
+- Road editing.
+- Map Layers visibility.
+- Block and Plot visibility.
+
+---
+
+8. ACCEPTANCE CRITERIA
+
+The task is complete only when all the following conditions are satisfied:
+
+1. Block Alignment no longer appears inside Map Layers.
+2. The entire Block Alignment panel is available inside Block Tusaale.
+3. Road Alignment no longer appears inside Map Layers.
+4. Road Alignment is available inside Special Roads Manager.
+5. No existing functionality has been lost.
+6. No duplicate tool implementations have been introduced.
+7. All existing calculations remain unchanged.
+8. Map Layers continues to work correctly.
+9. Desktop and mobile interfaces work correctly.
+10. The application builds successfully without introducing new errors.
+
+---
+
+9. FINAL REPORT
+
+After implementation, provide a concise technical report containing:
+
+- Components identified.
+- Components relocated.
+- Original locations.
+- New locations.
+- Functionality preserved.
+- Files modified.
+- Tests performed.
+- Any unresolved issues.
+
+Clearly distinguish between successfully tested functionality and functionality that could not be verified.
+
+FINAL INSTRUCTION:
+
+Do not interpret this request as a feature-development task.
+
+This is a controlled UI architecture reorganization of an existing GIS application.
+
+Preserve the original application, preserve its GIS engine, preserve all existing data and calculations, and relocate only the specified tools into their correct management sections.
+
+Do not make unrelated changes.
