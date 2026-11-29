@@ -5,6 +5,7 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import { ApkErrorBoundary } from './components/ApkErrorBoundary';
 import './index.css';
+import './material.css';
 import {
   installAndroidApkRuntimeBridge,
   isNativeAndroidApkRuntime,
