@@ -13,21 +13,9 @@ const NAV_TABS: {
   label: string;
   icon: typeof MapIcon;
 }[] = [
-  {
-    id: 'khariidad',
-    label: 'KHARIIDAD',
-    icon: MapIcon,
-  },
-  {
-    id: 'print_layout',
-    label: 'PRINT LAYOUT',
-    icon: Printer,
-  },
-  {
-    id: 'kayd',
-    label: 'KAYD',
-    icon: Archive,
-  },
+  { id: 'khariidad', label: 'KHARIIDAD', icon: MapIcon },
+  { id: 'print_layout', label: 'PRINT LAYOUT', icon: Printer },
+  { id: 'kayd', label: 'KAYD', icon: Archive },
 ];
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -40,9 +28,9 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       aria-label="Hagidda Hoose"
       className={`${
         isApkMobileMode ? '' : 'lg:hidden '
-      }fixed bottom-0 left-0 right-0 z-30 bg-[#0a1220]/95 backdrop-blur-md border-t border-[#223250] pb-safe no-print`}
+      }md-bottomnav fixed bottom-0 left-0 right-0 z-30 pb-safe no-print`}
     >
-      <div className="grid grid-cols-3 items-center h-16 px-2">
+      <div className="grid grid-cols-3 items-center h-14">
         {NAV_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeDestination === tab.id;
@@ -51,18 +39,18 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onSelectDestination(tab.id)}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 rounded-xl transition-colors cursor-pointer ${
-                isActive ? 'text-[#22c55e]' : 'text-[#a9b8d0] hover:text-[#e8eef7]'
+              className={`min-h-[48px] h-14 flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+                isActive ? 'text-[#81C784]' : 'text-[#B0B0B0] hover:text-white'
               }`}
             >
-              <div
-                className={`px-3.5 py-0.5 rounded-xl transition-colors ${
-                  isActive ? 'bg-[#22c55e]/15' : 'bg-transparent'
+              <span
+                className={`w-16 h-7 rounded-full flex items-center justify-center transition-colors ${
+                  isActive ? 'bg-[#81C784]/16' : 'bg-transparent'
                 }`}
               >
-                <Icon className={`w-5 h-5 ${isActive ? 'stroke-[2.4]' : 'stroke-[1.9]'}`} />
-              </div>
-              <span className="text-[11px] font-extrabold tracking-tight leading-none">
+                <Icon className="w-[22px] h-[22px]" strokeWidth={isActive ? 2.4 : 1.9} />
+              </span>
+              <span className={`text-xs leading-none ${isActive ? 'font-semibold' : 'font-medium'}`}>
                 {tab.label}
               </span>
             </button>
@@ -72,4 +60,3 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     </nav>
   );
 };
-

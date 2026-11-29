@@ -51,22 +51,21 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
   isApkMobileMode = false,
 }) => {
   return (
-    <header className="sticky top-0 z-30 bg-[#0a1220]/95 backdrop-blur-md border-b border-[#223250] pt-safe no-print">
+    <header className="md-appbar sticky top-0 z-30 pt-safe no-print">
       <div
-        className={`h-14 px-3 ${
-          isApkMobileMode ? '' : 'sm:px-5 lg:px-7 '
-        }flex items-center justify-between gap-2`}
+        className={`h-16 px-1 ${
+          isApkMobileMode ? '' : 'sm:px-3 lg:px-6 '
+        }flex items-center justify-between gap-1`}
       >
-        {/* Left Zone: Back or Hamburger Menu + Brand Cube + Title/Subtitle */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-1 min-w-0">
           {showBackButton && onBack ? (
             <button
               type="button"
               onClick={onBack}
-              className="min-h-[48px] min-w-[48px] -ml-1 px-2.5 rounded-2xl bg-[#111b2e] border border-[#223250] flex items-center justify-center gap-1 text-[#e8eef7] hover:border-[#22c55e]/60 active:scale-95 transition-all cursor-pointer shrink-0"
+              className="md-iconbtn min-h-[48px] min-w-[48px] flex items-center justify-center cursor-pointer shrink-0"
               aria-label="Dib u noqo"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ArrowLeft className="w-6 h-6" />
             </button>
           ) : (
             <button
@@ -74,11 +73,10 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
               onClick={onOpenDrawer}
               className={`${
                 isApkMobileMode ? '' : 'lg:hidden '
-              }min-h-[48px] min-w-[48px] -ml-1 rounded-2xl bg-[#111b2e] border border-[#223250] flex flex-col items-center justify-center gap-0.5 text-[#e8eef7] hover:border-[#22c55e]/60 active:scale-95 transition-all cursor-pointer shrink-0`}
+              }md-iconbtn min-h-[48px] min-w-[48px] flex items-center justify-center cursor-pointer shrink-0`}
               aria-label="Fur liiska Hagidda"
             >
-              <Menu className="w-4 h-4" />
-              <span className="text-[9px] font-bold leading-none text-[#a9b8d0]">Liis</span>
+              <Menu className="w-6 h-6" />
             </button>
           )}
 
@@ -91,24 +89,21 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
             <BrandCubeLogo size="sm" />
           </button>
 
-          <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-extrabold text-[#e8eef7] tracking-tight truncate leading-tight">
-              {sectionTitle}
-            </h1>
-            <div className="flex items-center gap-1.5 text-[11px] text-[#a9b8d0] truncate leading-tight mt-0.5">
+          <div className="min-w-0 pl-1">
+            <h1 className="text-xl font-medium text-white truncate leading-6">{sectionTitle}</h1>
+            <div className="flex items-center gap-1.5 text-xs text-white/90 truncate leading-4">
               <span className="truncate">{sectionSubtitle}</span>
               <span className="hidden sm:inline" aria-hidden="true">
                 ·
               </span>
-              <span className="hidden sm:inline font-mono-numbers tabular-nums font-semibold text-[#22c55e] shrink-0">
+              <span className="hidden sm:inline font-mono-numbers tabular-nums font-medium shrink-0">
                 {caseReference}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Right Zone: Undo/Redo + Google Drive + Print Layout Quick Button */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex items-center shrink-0">
           {activeDestination === 'khariidad' && (
             <>
               <button
@@ -121,14 +116,11 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
                     : 'Ma jiro wax dib loo celiyo'
                 }
                 aria-label="Dib u celi"
-                className={`min-h-[48px] min-w-[48px] px-2 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors ${
-                  canUndo
-                    ? 'text-[#e8eef7] hover:bg-[#111b2e] hover:text-[#22c55e] cursor-pointer'
-                    : 'text-[#a9b8d0]/35 cursor-not-allowed'
+                className={`md-iconbtn min-h-[48px] min-w-[48px] flex items-center justify-center ${
+                  canUndo ? 'cursor-pointer' : 'cursor-not-allowed'
                 }`}
               >
-                <Undo2 className="w-4 h-4" />
-                <span className="text-[9px] font-bold leading-none">Dib</span>
+                <Undo2 className="w-6 h-6" />
               </button>
 
               <button
@@ -141,14 +133,11 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
                     : 'Ma jiro wax horay loo celiyo'
                 }
                 aria-label="Horay u soco"
-                className={`hidden sm:flex min-h-[48px] min-w-[48px] px-2 rounded-xl flex-col items-center justify-center gap-0.5 transition-colors ${
-                  canRedo
-                    ? 'text-[#e8eef7] hover:bg-[#111b2e] hover:text-[#22c55e] cursor-pointer'
-                    : 'text-[#a9b8d0]/35 cursor-not-allowed'
+                className={`hidden sm:flex md-iconbtn min-h-[48px] min-w-[48px] items-center justify-center ${
+                  canRedo ? 'cursor-pointer' : 'cursor-not-allowed'
                 }`}
               >
-                <Redo2 className="w-4 h-4" />
-                <span className="text-[9px] font-bold leading-none">Hore</span>
+                <Redo2 className="w-6 h-6" />
               </button>
             </>
           )}
@@ -158,18 +147,9 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
             onClick={onOpenBackupRestore}
             title="Google Drive & Kaydka Guud"
             aria-label="Google Drive & Kaydka Guud"
-            className={`min-h-[48px] min-w-[48px] px-2.5 ${
-              isApkMobileMode ? 'flex-col' : 'sm:px-3 flex-col sm:flex-row sm:gap-1.5'
-            } inline-flex items-center justify-center gap-0.5 rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/70 text-xs font-bold text-[#e8eef7] transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+            className="md-iconbtn min-h-[48px] min-w-[48px] flex items-center justify-center cursor-pointer"
           >
-            <Cloud className="w-4 h-4 text-[#22c55e]" />
-            <span
-              className={`text-[9px] ${
-                isApkMobileMode ? 'text-[#a9b8d0]' : 'sm:text-xs text-[#a9b8d0] sm:text-[#e8eef7]'
-              } font-bold leading-none`}
-            >
-              Drive
-            </span>
+            <Cloud className="w-6 h-6" />
           </button>
 
           {!isApkMobileMode && activeDestination !== 'print_layout' && (
@@ -177,10 +157,10 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
               type="button"
               onClick={onOpenPrintLayout}
               title="Fur Naqshadeeyaha Daabacaadda (Print Layout)"
-              className="hidden lg:flex min-h-[44px] px-3.5 rounded-2xl bg-[#111b2e] hover:bg-[#16243d] border border-[#223250] hover:border-[#22c55e]/70 items-center justify-center gap-1.5 text-xs font-bold text-[#e8eef7] transition-colors shrink-0 cursor-pointer"
+              className="hidden lg:flex md-iconbtn min-h-[48px] px-3 items-center justify-center gap-2 text-sm font-medium tracking-wide cursor-pointer"
             >
-              <Printer className="w-4 h-4 text-[#22c55e]" />
-              <span>Print Layout</span>
+              <Printer className="w-5 h-5" />
+              <span>PRINT LAYOUT</span>
             </button>
           )}
         </div>
@@ -188,4 +168,3 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
     </header>
   );
 };
-
