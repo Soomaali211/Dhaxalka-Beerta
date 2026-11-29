@@ -181,7 +181,7 @@ function loadInitialManagedWorkspace(): InitialBootstrapState {
       currency: 'USD',
       totalGrossEstateUSD: initCalc.grossEstateUSD,
       totalNetEstateUSD: initCalc.netDistributableEstateUSD,
-      heirCount: initCalc.heirShares.reduce((s, h) => s + h.count, 0),
+      heirCount: 0,
       hasMapGeometry: hasMap,
       linkedGeometrySourceLabel: hasMap
         ? initialSubdivision.boundaryFileName || 'Beerta Tusaalaha'
@@ -533,7 +533,7 @@ export default function App() {
   // Sync active project's isolated GIS snapshot in savedCases
   useEffect(() => {
     if (!activeCaseId) return;
-    const heirCountNow = calculationResult.heirShares.reduce((sum, h) => sum + h.count, 0);
+    const heirCountNow = 0;
     const hasMapNow = doesSubdivisionHaveGeometry(subdivisionState);
     const hasLayersNow = hasAnySubdivisionLayers(subdivisionState);
     const unifiedNow = computeUnifiedFarmMetrics(subdivisionState, subdivisionResult, hasMapNow);

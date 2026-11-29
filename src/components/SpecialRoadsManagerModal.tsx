@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   Edit3,
+  Grid,
   Layers,
   Plus,
   Route,
@@ -57,6 +58,7 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
   onOpenManualDraw,
   onOpenGpsTracking,
 }) => {
+  const [activeModalTab, setActiveModalTab] = useState<'roads' | 'block'>('roads');
   const rawSpecialRoads =
     subdivisionState.specialRoads || subdivisionState.params?.specialRoads || [];
   const normalizedRoads = useMemo(
@@ -403,387 +405,425 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
 
         {/* Content Body */}
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-4 space-y-3.5 text-xs">
-          {/* Integrity Status Banner */}
-          {integrity && (
-            <div
-              className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
-                integrity.isValid
-                  ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
-                  : 'bg-rose-950/45 border-rose-500/50 text-rose-200'
+          {/* Prominent Two-Option Segmented Tab Selector */}
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449] shrink-0">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeModalTab === 'roads'}
+              onClick={() => setActiveModalTab('roads')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                activeModalTab === 'roads'
+                  ? 'bg-[#22C55E] text-[#05130B]'
+                  : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
               }`}
             >
-              <div className="flex items-center gap-2 min-w-0">
-                {integrity.isValid ? (
-                  <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                )}
-                <span className="font-bold truncate">
-                  {integrity.isValid
-                    ? 'Hubinta Geometry: 0 Is-dulsaaran · Dhammaan Blocks & Waddooyinku waa sax'
-                    : integrity.warnings[0] || 'Waxaa la helay cillad geometry ah'}
-                </span>
-              </div>
-              <span className="shrink-0 font-mono text-[10px] opacity-85 tabular-nums">
-                {subdivisionResult?.blocks.length || 0} Blk · {subdivisionResult?.roads?.length || 0} Jid
-              </span>
-            </div>
-          )}
-
-          {/* Add Custom Road Form (Direction + First + Second Adjacent + Width) */}
-          <form
-            onSubmit={handleAddSpecialRoad}
-            className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-3"
-          >
-            <div className="text-xs font-extrabold text-amber-400 flex items-center gap-1.5">
-              <Plus className="w-4 h-4" />
-              <span>Ku Dar Waddo Gaar ah (Between Columns / Between Rows)</span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
-              <button
-                type="button"
-                onClick={() => setDirection('between_columns')}
-                className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  direction === 'between_columns'
-                    ? 'bg-[#22C55E] text-[#05130B]'
-                    : 'text-[#94A3B8] hover:text-white'
-                }`}
-              >
-                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
-                <span>Between Columns (C)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setDirection('between_rows')}
-                className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  direction === 'between_rows'
-                    ? 'bg-[#22C55E] text-[#05130B]'
-                    : 'text-[#94A3B8] hover:text-white'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5 shrink-0" />
-                <span>Between Rows (R)</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                  {direction === 'between_columns' ? 'Kolonka 1aad' : 'Safka 1aad'}
-                </label>
-                <select
-                  value={firstIndex}
-                  onChange={(e) => handleChangeFirst(Number(e.target.value))}
-                  aria-label="Kolonka ama safka 1aad"
-                  className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                >
-                  {activeAxisNumbers.slice(0, -1).map((n) => (
-                    <option key={n} value={n}>
-                      {prefix}
-                      {n}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                  {direction === 'between_columns'
-                    ? 'Kolonka 2aad (Isku xiga)'
-                    : 'Safka 2aad (Isku xiga)'}
-                </label>
-                <select
-                  value={secondIndex}
-                  onChange={(e) => handleChangeSecond(Number(e.target.value))}
-                  aria-label="Kolonka ama safka 2aad"
-                  className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                >
-                  {activeAxisNumbers.slice(1).map((n) => (
-                    <option key={n} value={n}>
-                      {prefix}
-                      {n}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                  Magaca Waddada
-                </label>
-                <input
-                  type="text"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder={`Tusaale: Waddo ${prefix}${firstIndex}–${prefix}${secondIndex}`}
-                  className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                  Ballaca Waddada (mitir)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={250}
-                  step="any"
-                  value={widthM}
-                  onChange={(e) => setWidthM(e.target.value)}
-                  className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none focus:border-emerald-500"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              className="w-full min-h-[42px] rounded-xl bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-md"
-            >
-              <Check className="w-4 h-4 stroke-[2.5]" />
-              <span>
-                Ku Dar Waddo ({prefix}
-                {Math.min(firstIndex, secondIndex)}–{prefix}
-                {Math.max(firstIndex, secondIndex)} · {widthM || 0}m)
-              </span>
+              <Route className="w-4 h-4 shrink-0" />
+              <span>WADDO GAAR AH</span>
             </button>
-          </form>
-
-          {/* List of Custom Roads with Edit Width / Delete */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-extrabold text-[#94A3B8] uppercase tracking-wider">
-              <span>Waddooyinka Gaarka ah ({normalizedRoads.length})</span>
-              <span className="font-mono text-[10px]">
-                Anchor: Block Tusaale (C{sampleC}-R{sampleR})
-              </span>
-            </div>
-
-            {normalizedRoads.length === 0 ? (
-              <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3.5 text-center text-xs text-[#94A3B8]">
-                Weli laguma darin waddo gaar ah. Ballaca caadiga ah hadda waa{' '}
-                <strong className="text-white">
-                  {subdivisionState.params.rU}m × {subdivisionState.params.rV}m
-                </strong>
-                .
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {normalizedRoads.map((sr) => {
-                  const low = Math.min(sr.firstIndex ?? sr.index, sr.secondIndex ?? sr.index + 1);
-                  const high = Math.max(
-                    sr.firstIndex ?? sr.index,
-                    sr.secondIndex ?? sr.index + 1
-                  );
-                  const pfx = sr.direction === 'between_columns' ? 'C' : 'R';
-                  const isEditing = editingRoadId === sr.id;
-                  const isSelected = selectedRoadId === sr.id;
-
-                  return (
-                    <div
-                      key={sr.id}
-                      onClick={() => setSelectedRoadId(sr.id)}
-                      className={`rounded-xl border p-3 transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#112036] border-amber-400/70'
-                          : 'bg-[#0F1B2D] border-[#243449] hover:border-[#38BDF8]/50'
-                      }`}
-                    >
-                      {isEditing ? (
-                        <div
-                          className="space-y-2"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <div className="grid grid-cols-2 gap-2">
-                            <input
-                              type="text"
-                              value={editName}
-                              onChange={(e) => setEditName(e.target.value)}
-                              className="min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                              aria-label="Magaca waddada la beddelayo"
-                            />
-                            <input
-                              type="number"
-                              min={1}
-                              max={250}
-                              step="any"
-                              value={editWidthM}
-                              onChange={(e) => setEditWidthM(e.target.value)}
-                              className="min-h-[36px] rounded-lg bg-[#07101E] border border-amber-400/60 px-2.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none"
-                              aria-label="Ballaca waddada la beddelayo"
-                            />
-                          </div>
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setEditingRoadId(null)}
-                              className="min-h-[32px] px-3 rounded-lg bg-[#07101E] border border-[#243449] text-[11px] font-bold text-[#94A3B8] cursor-pointer"
-                            >
-                              Jooji
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSaveEditRoad(sr)}
-                              className="min-h-[32px] px-3 rounded-lg bg-[#22C55E] text-[#05130B] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>Keydi Ballaca</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="text-xs font-extrabold text-[#F8FAFC] truncate flex items-center gap-1.5">
-                              <span>{sr.name}</span>
-                              {isSelected && (
-                                <CheckCircle2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                              )}
-                            </div>
-                            <div className="text-[11px] text-[#94A3B8] space-x-2 mt-0.5 tabular-nums">
-                              <span className="font-bold text-sky-300">
-                                {sr.direction === 'between_columns'
-                                  ? 'Kolonnooyinka'
-                                  : 'Safafka'}{' '}
-                                {pfx}
-                                {low}–{pfx}
-                                {high}
-                              </span>
-                              <span>·</span>
-                              <strong className="text-amber-300 font-extrabold">
-                                {sr.widthM} m Ballac
-                              </strong>
-                            </div>
-                          </div>
-
-                          <div
-                            className="flex items-center gap-1.5 shrink-0"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingRoadId(sr.id);
-                                setEditName(sr.name);
-                                setEditWidthM(String(sr.widthM));
-                              }}
-                              title="Beddel ballaca ama magaca waddada"
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#07101E] border border-[#243449] hover:border-amber-400 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              <span>Beddel</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteSpecialRoad(sr)}
-                              title="Tirtir waddada"
-                              className="min-h-[34px] min-w-[34px] rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 hover:bg-rose-900/60 flex items-center justify-center cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeModalTab === 'block'}
+              onClick={() => setActiveModalTab('block')}
+              className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                activeModalTab === 'block'
+                  ? 'bg-[#22C55E] text-[#05130B]'
+                  : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
+              }`}
+            >
+              <Grid className="w-4 h-4 shrink-0" />
+              <span>SIXID BLOCK</span>
+            </button>
           </div>
 
-          {/* Selected Road Displacement Breakdown (Affected Beyond-Blocks vs Anchor) */}
-          {inspectedRoad && displacementDetails && (
-            <div className="rounded-xl bg-[#07101E] border border-amber-500/35 p-3 space-y-1.5 text-[11px]">
-              <div className="flex items-center justify-between gap-2 font-extrabold text-amber-300">
-                <span>
-                  Saamaynta Waddada: {inspectedRoad.name} ({displacementDetails.gapLabel})
-                </span>
-                <span className="tabular-nums">
-                  {displacementDetails.deltaM >= 0
-                    ? `+${displacementDetails.deltaM}m`
-                    : `${displacementDetails.deltaM}m`}
-                </span>
-              </div>
-              <p className="text-[#94A3B8] leading-snug">
-                • Blocks-ka dhinaca Block Tusaale (<strong>{displacementDetails.fixedCount}</strong>{' '}
-                block) booskoodu isma beddelo.
-              </p>
-              <p className="text-[#CBD5E1] leading-snug">
-                • Blocks-ka ka dambeeya waddadan ({displacementDetails.shiftedBlockIds.length}):{' '}
-                <span className="font-mono text-emerald-300">
-                  {displacementDetails.shiftedBlockIds.length > 0
-                    ? displacementDetails.shiftedBlockIds.slice(0, 12).join(', ') +
-                      (displacementDetails.shiftedBlockIds.length > 12 ? '…' : '')
-                    : 'Ma jiraan'}
-                </span>
-              </p>
-            </div>
-          )}
+          {activeModalTab === 'roads' ? (
+            <div className="space-y-3.5">
+              {/* Integrity Status Banner */}
+              {integrity && (
+                <div
+                  className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                    integrity.isValid
+                      ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                      : 'bg-rose-950/45 border-rose-500/50 text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    {integrity.isValid ? (
+                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                    )}
+                    <span className="font-bold truncate">
+                      {integrity.isValid
+                        ? 'Hubinta Geometry: 0 Is-dulsaaran · Dhammaan Blocks & Waddooyinku waa sax'
+                        : integrity.warnings[0] || 'Waxaa la helay cillad geometry ah'}
+                    </span>
+                  </div>
+                  <span className="shrink-0 font-mono text-[10px] opacity-85 tabular-nums">
+                    {subdivisionResult?.blocks.length || 0} Blk · {subdivisionResult?.roads?.length || 0} Jid
+                  </span>
+                </div>
+              )}
 
-          {/* Block Alignment & Block Tusaale Axis Control Panel (Relocated from Map Layers) */}
-          {activeSampleAlignment && onAlignToSampleBlock && (
-            <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2">
-              <div className="text-xs font-extrabold text-sky-300">
-                Waafajinta &amp; Sixitaanka Block Tusaale (Axis &amp; Bearing Alignment)
-              </div>
-              <SampleBlockAxisControlCard
-                alignment={activeSampleAlignment}
-                onAlign={onAlignToSampleBlock}
-                isPaperMode={false}
-                onOpenManualDraw={onOpenManualDraw}
-                onOpenGpsTracking={onOpenGpsTracking}
-              />
-            </div>
-          )}
-
-          {/* Sample Block Anchor Dimension Sync (L × W) */}
-          <div className="rounded-xl bg-[#0F1B2D]/80 border border-[#243449] p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold text-sky-300">
-                Cabbirka Block Tusaale (Anchor Block L × W)
-              </span>
-              <span className="text-[10px] text-[#94A3B8]">
-                Isbeddelku wuxuu cusboonaysiiyaa blocks &amp; plots
-              </span>
-            </div>
-            <div className="flex items-end gap-2">
-              <div className="flex-1">
-                <label className="block text-[10px] text-[#94A3B8] mb-0.5">
-                  Dherer L (m)
-                </label>
-                <input
-                  type="number"
-                  min={5}
-                  step="any"
-                  value={sampleLenInput}
-                  onChange={(e) => setSampleLenInput(e.target.value)}
-                  className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
-                />
-              </div>
-              <div className="flex-1">
-                <label className="block text-[10px] text-[#94A3B8] mb-0.5">
-                  Ballac W (m)
-                </label>
-                <input
-                  type="number"
-                  min={5}
-                  step="any"
-                  value={sampleWidInput}
-                  onChange={(e) => setSampleWidInput(e.target.value)}
-                  className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={handleApplySampleBlockResize}
-                className="min-h-[36px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-[#04111D] text-xs font-extrabold shrink-0 cursor-pointer"
+              {/* Add Custom Road Form (Direction + First + Second Adjacent + Width) */}
+              <form
+                onSubmit={handleAddSpecialRoad}
+                className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-3"
               >
-                Cusboonaysii
-              </button>
+                <div className="text-xs font-extrabold text-amber-400 flex items-center gap-1.5">
+                  <Plus className="w-4 h-4" />
+                  <span>Ku Dar Waddo Gaar ah (Between Columns / Between Rows)</span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
+                  <button
+                    type="button"
+                    onClick={() => setDirection('between_columns')}
+                    className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      direction === 'between_columns'
+                        ? 'bg-[#22C55E] text-[#05130B]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                    <span>Between Columns (C)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDirection('between_rows')}
+                    className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      direction === 'between_rows'
+                        ? 'bg-[#22C55E] text-[#05130B]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5 shrink-0" />
+                    <span>Between Rows (R)</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
+                      {direction === 'between_columns' ? 'Kolonka 1aad' : 'Safka 1aad'}
+                    </label>
+                    <select
+                      value={firstIndex}
+                      onChange={(e) => handleChangeFirst(Number(e.target.value))}
+                      aria-label="Kolonka ama safka 1aad"
+                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      {activeAxisNumbers.slice(0, -1).map((n) => (
+                        <option key={n} value={n}>
+                          {prefix}
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
+                      {direction === 'between_columns'
+                        ? 'Kolonka 2aad (Isku xiga)'
+                        : 'Safka 2aad (Isku xiga)'}
+                    </label>
+                    <select
+                      value={secondIndex}
+                      onChange={(e) => handleChangeSecond(Number(e.target.value))}
+                      aria-label="Kolonka ama safka 2aad"
+                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                    >
+                      {activeAxisNumbers.slice(1).map((n) => (
+                        <option key={n} value={n}>
+                          {prefix}
+                          {n}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
+                      Magaca Waddada
+                    </label>
+                    <input
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder={`Tusaale: Waddo ${prefix}${firstIndex}–${prefix}${secondIndex}`}
+                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
+                      Ballaca Waddada (mitir)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={250}
+                      step="any"
+                      value={widthM}
+                      onChange={(e) => setWidthM(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full min-h-[42px] rounded-xl bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-md"
+                >
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                  <span>
+                    Ku Dar Waddo ({prefix}
+                    {Math.min(firstIndex, secondIndex)}–{prefix}
+                    {Math.max(firstIndex, secondIndex)} · {widthM || 0}m)
+                  </span>
+                </button>
+              </form>
+
+              {/* List of Custom Roads with Edit Width / Delete */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-extrabold text-[#94A3B8] uppercase tracking-wider">
+                  <span>Waddooyinka Gaarka ah ({normalizedRoads.length})</span>
+                  <span className="font-mono text-[10px]">
+                    Anchor: Block Tusaale (C{sampleC}-R{sampleR})
+                  </span>
+                </div>
+
+                {normalizedRoads.length === 0 ? (
+                  <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3.5 text-center text-xs text-[#94A3B8]">
+                    Weli laguma darin waddo gaar ah. Ballaca caadiga ah hadda waa{' '}
+                    <strong className="text-white">
+                      {subdivisionState.params.rU}m × {subdivisionState.params.rV}m
+                    </strong>
+                    .
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {normalizedRoads.map((sr) => {
+                      const low = Math.min(sr.firstIndex ?? sr.index, sr.secondIndex ?? sr.index + 1);
+                      const high = Math.max(
+                        sr.firstIndex ?? sr.index,
+                        sr.secondIndex ?? sr.index + 1
+                      );
+                      const pfx = sr.direction === 'between_columns' ? 'C' : 'R';
+                      const isEditing = editingRoadId === sr.id;
+                      const isSelected = selectedRoadId === sr.id;
+
+                      return (
+                        <div
+                          key={sr.id}
+                          onClick={() => setSelectedRoadId(sr.id)}
+                          className={`rounded-xl border p-3 transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#112036] border-amber-400/70'
+                              : 'bg-[#0F1B2D] border-[#243449] hover:border-[#38BDF8]/50'
+                          }`}
+                        >
+                          {isEditing ? (
+                            <div
+                              className="space-y-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <div className="grid grid-cols-2 gap-2">
+                                <input
+                                  type="text"
+                                  value={editName}
+                                  onChange={(e) => setEditName(e.target.value)}
+                                  className="min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
+                                  aria-label="Magaca waddada la beddelayo"
+                                />
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={250}
+                                  step="any"
+                                  value={editWidthM}
+                                  onChange={(e) => setEditWidthM(e.target.value)}
+                                  className="min-h-[36px] rounded-lg bg-[#07101E] border border-amber-400/60 px-2.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none"
+                                  aria-label="Ballaca waddada la beddelayo"
+                                />
+                              </div>
+                              <div className="flex items-center justify-end gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRoadId(null)}
+                                  className="min-h-[32px] px-3 rounded-lg bg-[#07101E] border border-[#243449] text-[11px] font-bold text-[#94A3B8] cursor-pointer"
+                                >
+                                  Jooji
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditRoad(sr)}
+                                  className="min-h-[32px] px-3 rounded-lg bg-[#22C55E] text-[#05130B] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                  <span>Keydi Ballaca</span>
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-extrabold text-[#F8FAFC] truncate flex items-center gap-1.5">
+                                  <span>{sr.name}</span>
+                                  {isSelected && (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-[#94A3B8] space-x-2 mt-0.5 tabular-nums">
+                                  <span className="font-bold text-sky-300">
+                                    {sr.direction === 'between_columns'
+                                      ? 'Kolonnooyinka'
+                                      : 'Safafka'}{' '}
+                                    {pfx}
+                                    {low}–{pfx}
+                                    {high}
+                                  </span>
+                                  <span>·</span>
+                                  <strong className="text-amber-300 font-extrabold">
+                                    {sr.widthM} m Ballac
+                                  </strong>
+                                </div>
+                              </div>
+
+                              <div
+                                className="flex items-center gap-1.5 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingRoadId(sr.id);
+                                    setEditName(sr.name);
+                                    setEditWidthM(String(sr.widthM));
+                                  }}
+                                  title="Beddel ballaca ama magaca waddada"
+                                  className="min-h-[34px] px-2.5 rounded-lg bg-[#07101E] border border-[#243449] hover:border-amber-400 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  <span>Beddel</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteSpecialRoad(sr)}
+                                  title="Tirtir waddada"
+                                  className="min-h-[34px] min-w-[34px] rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 hover:bg-rose-900/60 flex items-center justify-center cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Selected Road Displacement Breakdown (Affected Beyond-Blocks vs Anchor) */}
+              {inspectedRoad && displacementDetails && (
+                <div className="rounded-xl bg-[#07101E] border border-amber-500/35 p-3 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 font-extrabold text-amber-300">
+                    <span>
+                      Saamaynta Waddada: {inspectedRoad.name} ({displacementDetails.gapLabel})
+                    </span>
+                    <span className="tabular-nums">
+                      {displacementDetails.deltaM >= 0
+                        ? `+${displacementDetails.deltaM}m`
+                        : `${displacementDetails.deltaM}m`}
+                    </span>
+                  </div>
+                  <p className="text-[#94A3B8] leading-snug">
+                    • Blocks-ka dhinaca Block Tusaale (<strong>{displacementDetails.fixedCount}</strong>{' '}
+                    block) booskoodu isma beddelo.
+                  </p>
+                  <p className="text-[#CBD5E1] leading-snug">
+                    • Blocks-ka ka dambeeya waddadan ({displacementDetails.shiftedBlockIds.length}):{' '}
+                    <span className="font-mono text-emerald-300">
+                      {displacementDetails.shiftedBlockIds.length > 0
+                        ? displacementDetails.shiftedBlockIds.slice(0, 12).join(', ') +
+                          (displacementDetails.shiftedBlockIds.length > 12 ? '…' : '')
+                        : 'Ma jiraan'}
+                    </span>
+                  </p>
+                </div>
+              )}
             </div>
-          </div>
+          ) : (
+            <div className="space-y-3.5">
+              {/* Block Alignment & Block Tusaale Axis Control Panel (Relocated from Map Layers) */}
+              {activeSampleAlignment && onAlignToSampleBlock && (
+                <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2">
+                  <div className="text-xs font-extrabold text-sky-300">
+                    Waafajinta &amp; Sixitaanka Block Tusaale (Axis &amp; Bearing Alignment)
+                  </div>
+                  <SampleBlockAxisControlCard
+                    alignment={activeSampleAlignment}
+                    onAlign={onAlignToSampleBlock}
+                    isPaperMode={false}
+                    onOpenManualDraw={onOpenManualDraw}
+                    onOpenGpsTracking={onOpenGpsTracking}
+                  />
+                </div>
+              )}
+
+              {/* Sample Block Anchor Dimension Sync (L × W) */}
+              <div className="rounded-xl bg-[#0F1B2D]/80 border border-[#243449] p-3 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold text-sky-300">
+                    Cabbirka Block Tusaale (Anchor Block L × W)
+                  </span>
+                  <span className="text-[10px] text-[#94A3B8]">
+                    Isbeddelku wuxuu cusboonaysiiyaa blocks &amp; plots
+                  </span>
+                </div>
+                <div className="flex items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">
+                      Dherer L (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      step="any"
+                      value={sampleLenInput}
+                      onChange={(e) => setSampleLenInput(e.target.value)}
+                      className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">
+                      Ballac W (m)
+                    </label>
+                    <input
+                      type="number"
+                      min={5}
+                      step="any"
+                      value={sampleWidInput}
+                      onChange={(e) => setSampleWidInput(e.target.value)}
+                      className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleApplySampleBlockResize}
+                    className="min-h-[36px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-[#04111D] text-xs font-extrabold shrink-0 cursor-pointer"
+                  >
+                    Cusboonaysii
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}
