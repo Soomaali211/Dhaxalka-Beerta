@@ -15,7 +15,6 @@ import { InteractiveGisMapDashboard } from './components/InteractiveGisMapDashbo
 import { PrintLayoutDesignerView } from './components/PrintLayoutDesignerView';
 import { KaydSavedMapsView } from './components/KaydSavedMapsView';
 import { WelcomeSplashView } from './components/WelcomeSplashView';
-import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/PWAInstallButton';
 
 import { MobileTopAppBar, PrimaryDestination } from './components/MobileTopAppBar';
@@ -1641,16 +1640,6 @@ export default function App() {
         </main>
       </div>
 
-      {/* MOBILE BOTTOM NAVIGATION BAR — ONLY 3 TABS */}
-      <MobileBottomNav
-        activeDestination={activeDestination}
-        onSelectDestination={(dest) => {
-          if (dest !== 'print_layout') setPendingOpenLayoutId(null);
-          setActiveDestination(dest);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }}
-        isApkMobileMode={isApkMobileMode}
-      />
 
       {/* CREATE NEW GEOGRAPHIC PROJECT MODAL */}
       {isNewProjectModalOpen && (
