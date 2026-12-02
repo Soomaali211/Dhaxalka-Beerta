@@ -14,6 +14,27 @@ import {
   syncApkMobileModeDocumentClass,
 } from './utils/androidApkBridge';
 
+// Suppress harmless Leaflet animation/zoom positioning timing errors (_leaflet_pos)
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'error',
+    (event) => {
+      const msg = event.message || event.error?.message || '';
+      if (msg.includes('_leaflet_pos') || (event.filename && event.filename.includes('leaflet.js'))) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true
+  );
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = String(event.reason || '');
+    if (reason.includes('_leaflet_pos')) {
+      event.preventDefault();
+    }
+  });
+}
+
 // Activate native PDF print, GPS permission & file export bridge inside Android APK
 installAndroidApkRuntimeBridge();
 syncApkMobileModeDocumentClass(shouldForceApkMobileLayout());
