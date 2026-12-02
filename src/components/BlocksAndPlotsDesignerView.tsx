@@ -3478,25 +3478,6 @@ export const BlocksAndPlotsDesignerView: React.FC<BlocksAndPlotsDesignerViewProp
                         </div>
                       )}
 
-                    {(() => {
-                      const sampleAlign =
-                        subdivisionResult?.sampleBlockAlignment ||
-                        subdivisionState.prebuiltSubdivision?.sampleBlockAlignment ||
-                        subdivisionState.nashqadSummary?.sampleBlockAlignment ||
-                        null;
-                      if (!sampleAlign) return null;
-                      return (
-                        <SampleBlockAxisControlCard
-                          alignment={sampleAlign}
-                          onAlign={(opts) => {
-                            onUpdateSubdivisionState((prev) => {
-                              const res = alignAllBlocksToSampleBlock(prev, opts);
-                              return res.ok ? res.nextState : prev;
-                            });
-                          }}
-                        />
-                      );
-                    })()}
 
                     {!subdivisionState.prebuiltSubdivision && (
                       <div className="space-y-2.5 pt-2 border-t border-[#243449]">

@@ -244,12 +244,6 @@ export const NashqadSummaryCard: React.FC<{
             </div>
           )}
 
-          {sampleAlign && onAlignToSampleBlock && (
-            <SampleBlockAxisControlCard
-              alignment={sampleAlign}
-              onAlign={(opts) => onAlignToSampleBlock(opts)}
-            />
-          )}
 
           {summary.conflictSummarySomali && (
             <div className="rounded-xl bg-sky-950/40 border border-sky-500/40 px-2.5 py-1.5 text-[11px] text-sky-200 font-semibold">

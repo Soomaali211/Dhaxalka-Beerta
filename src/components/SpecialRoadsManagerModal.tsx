@@ -4,17 +4,21 @@ import {
   ArrowLeftRight,
   Check,
   CheckCircle2,
+  Compass,
   Edit3,
   Grid,
   Layers,
+  Lock,
   Plus,
   Route,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { SampleBlockAxisControlCard } from './SampleBlockAxisControlCard';
+import { SampleBlockAlignmentInfo } from '../types/landSubdivision';
 import { SampleBlockAxisAlignOptions } from '../utils/nashqadWorkflowEngine';
 import {
   LandSubdivisionState,
@@ -38,10 +42,15 @@ interface SpecialRoadsManagerModalProps {
   onUndo?: () => void;
   canUndo?: boolean;
   onNotify: (title: string, message: string) => void;
-  activeSampleAlignment?: any;
+  activeSampleAlignment?: SampleBlockAlignmentInfo | null;
   onAlignToSampleBlock?: (options: SampleBlockAxisAlignOptions) => void;
   onOpenManualDraw?: () => void;
   onOpenGpsTracking?: () => void;
+}
+
+function wrapDeg180(val: number): number {
+  const n = ((val % 180) + 180) % 180;
+  return +n.toFixed(1);
 }
 
 export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> = ({
@@ -58,7 +67,10 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
   onOpenManualDraw,
   onOpenGpsTracking,
 }) => {
-  const [activeModalTab, setActiveModalTab] = useState<'roads' | 'block'>('roads');
+  const [activeMainTab, setActiveMainTab] = useState<'roads' | 'block'>('roads');
+  const [activeRoadSubTab, setActiveRoadSubTab] = useState<'add_road' | 'list_roads'>('add_road');
+  const [activeBlockSubTab, setActiveBlockSubTab] = useState<'two_mode' | 'anchor_dim' | 'manual_bear'>('two_mode');
+
   const rawSpecialRoads =
     subdivisionState.specialRoads || subdivisionState.params?.specialRoads || [];
   const normalizedRoads = useMemo(
@@ -102,6 +114,91 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
   const [sampleWidInput, setSampleWidInput] = useState<string>(
     String(subdivisionState.params?.W || 48)
   );
+
+  // Two-Mode live preview state
+  const [alignmentMode, setAlignmentMode] = useState<'fixed_rotate' | 'free_rotate'>('fixed_rotate');
+  const [rotationDeg, setRotationDeg] = useState<number>(0);
+  const [lengthM, setLengthM] = useState<number>(() => activeSampleAlignment?.appliedLengthM || 90);
+  const [widthMBlock, setWidthMBlock] = useState<number>(() => activeSampleAlignment?.appliedWidthM || 48);
+
+  const [savedSnapshot, setSavedSnapshot] = useState({
+    mode: 'fixed_rotate' as 'fixed_rotate' | 'free_rotate',
+    rotationDeg: 0,
+    lengthM: 90,
+    widthM: 48,
+  });
+
+  const triggerLivePreview = (rot: number, len: number, wid: number, mode: 'fixed_rotate' | 'free_rotate') => {
+    if (!onAlignToSampleBlock || !activeSampleAlignment) return;
+    const fixedL = activeSampleAlignment.sampleLengthM || 90;
+    const fixedW = activeSampleAlignment.sampleWidthM || 48;
+    const curL = mode === 'fixed_rotate' ? fixedL : len;
+    const curW = mode === 'fixed_rotate' ? fixedW : wid;
+
+    const baseW = activeSampleAlignment.sampleWidthBearingDeg || 0;
+    const baseL = activeSampleAlignment.sampleLengthBearingDeg || 90;
+
+    onAlignToSampleBlock({
+      mode: 'manual_bearing',
+      manualWidthBearingDeg: wrapDeg180(baseW + rot),
+      manualLengthBearingDeg: wrapDeg180(baseL + rot),
+      manualWidthM: curW,
+      manualLengthM: curL,
+    });
+  };
+
+  const handleRotationInput = (val: number) => {
+    if (!Number.isFinite(val)) return;
+    setRotationDeg(val);
+    triggerLivePreview(val, lengthM, widthMBlock, alignmentMode);
+  };
+
+  const handleLengthInput = (val: number) => {
+    if (!Number.isFinite(val) || val <= 0) return;
+    setLengthM(val);
+    if (alignmentMode === 'free_rotate') {
+      triggerLivePreview(rotationDeg, val, widthMBlock, alignmentMode);
+    }
+  };
+
+  const handleWidthInput = (val: number) => {
+    if (!Number.isFinite(val) || val <= 0) return;
+    setWidthMBlock(val);
+    if (alignmentMode === 'free_rotate') {
+      triggerLivePreview(rotationDeg, lengthM, val, alignmentMode);
+    }
+  };
+
+  const handleApplyChanges = () => {
+    setSavedSnapshot({
+      mode: alignmentMode,
+      rotationDeg,
+      lengthM,
+      widthM: widthMBlock,
+    });
+    onNotify('Isbeddelka Waa La Fadhiisiyey', 'Xagasha iyo cabbirka block-ka waa la ansixiyey.');
+  };
+
+  const handleCancelChanges = () => {
+    setAlignmentMode(savedSnapshot.mode);
+    setRotationDeg(savedSnapshot.rotationDeg);
+    setLengthM(savedSnapshot.lengthM);
+    setWidthMBlock(savedSnapshot.widthM);
+    triggerLivePreview(savedSnapshot.rotationDeg, savedSnapshot.lengthM, savedSnapshot.widthM, savedSnapshot.mode);
+    onNotify('Waa la Joojiyey', 'Isbeddelkii hore waxaa lagu soo celiyey xaaladdiisii.');
+  };
+
+  const handleResetChanges = () => {
+    setAlignmentMode('fixed_rotate');
+    setRotationDeg(0);
+    const defL = activeSampleAlignment?.sampleLengthM || 90;
+    const defW = activeSampleAlignment?.sampleWidthM || 48;
+    setLengthM(defL);
+    setWidthMBlock(defW);
+    setSavedSnapshot({ mode: 'fixed_rotate', rotationDeg: 0, lengthM: defL, widthM: defW });
+    triggerLivePreview(0, defL, defW, 'fixed_rotate');
+    onNotify('Waa La Nadiifiyey', 'Qaabkii asalka ahaa ee block-ka waa la soo celiyey.');
+  };
 
   useEffect(() => {
     setSampleLenInput(String(subdivisionState.params?.L || 90));
@@ -149,7 +246,6 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
     auditMessage: string
   ) => {
     onUpdateSubdivisionState((prev) => {
-      // If generated via Samee Nashqad prebuilt snapshot, clear static snapshot so live displacement runs
       const shouldUnlockLiveGrid = prev.nashqadSummary?.mode === 'samee_nashqad';
       return {
         ...prev,
@@ -316,7 +412,6 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
     );
   };
 
-  // Compute affected beyond-blocks & anchor-fixed blocks for the currently selected road (or preview)
   const inspectedRoad =
     normalizedRoads.find((r) => r.id === selectedRoadId) || normalizedRoads[0] || null;
 
@@ -356,348 +451,347 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
 
   return (
     <div
-      className="fixed inset-0 z-[1200] bg-black/75 backdrop-blur-xs flex items-center justify-center p-2.5 sm:p-4"
-      onClick={onClose}
+      className="fixed top-16 right-3 sm:right-6 z-[1200] w-full max-w-[420px] max-h-[calc(100dvh-5rem)] flex flex-col rounded-2xl bg-[#0B1220]/95 backdrop-blur-md border border-[#243449] shadow-2xl text-[#F8FAFC] overflow-hidden pointer-events-auto"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[540px] max-h-[calc(100dvh-1.5rem)] flex flex-col rounded-2xl bg-[#0B1220] border border-[#243449] shadow-2xl text-[#F8FAFC] overflow-hidden"
-      >
-        {/* Header */}
-        <div className="px-4 py-3 border-b border-[#243449] flex items-center justify-between gap-2 shrink-0 bg-[#0F1B2D]">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
-              <Route className="w-5 h-5 stroke-[2.2]" />
-            </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-extrabold tracking-tight truncate">
-                Waddooyinka Gaarka ah &amp; Block Tusaale
-              </h2>
-              <p className="text-[11px] text-[#94A3B8] truncate">
-                Dooro Kolonnooyinka ama Safafka · Block Tusaale wuxuu ahaanayaa meesha asalka ah
-              </p>
-            </div>
+      {/* Header */}
+      <div className="px-3.5 py-2.5 border-b border-[#243449] flex items-center justify-between gap-2 shrink-0 bg-[#0F1B2D]">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="h-8 w-8 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+            <Route className="w-4 h-4 stroke-[2.2]" />
           </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            {onUndo && (
-              <button
-                type="button"
-                disabled={!canUndo}
-                onClick={onUndo}
-                title="Dib u celi isbeddelkii u dambeeyey (Undo)"
-                className="min-h-[34px] px-2.5 rounded-xl bg-[#0B1220] hover:bg-[#16263D] disabled:opacity-40 border border-[#243449] text-xs font-bold text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Undo2 className="w-3.5 h-3.5 text-sky-400" />
-                <span>Undo</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Xidh"
-              className="h-8 w-8 rounded-lg hover:bg-[#16263D] text-[#94A3B8] hover:text-white flex items-center justify-center cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+          <div className="min-w-0">
+            <h2 className="text-xs font-extrabold tracking-tight truncate">
+              Waddo &amp; Sixid Block (Live)
+            </h2>
+            <p className="text-[10px] text-[#94A3B8] truncate">
+              Isbeddelku wuxuu si live ah uga muuqdaa khariidadda
+            </p>
           </div>
         </div>
 
-        {/* Content Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 sm:p-4 space-y-3.5 text-xs">
-          {/* Prominent Two-Option Segmented Tab Selector */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449] shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {onUndo && (
             <button
               type="button"
-              role="tab"
-              aria-selected={activeModalTab === 'roads'}
-              onClick={() => setActiveModalTab('roads')}
-              className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                activeModalTab === 'roads'
-                  ? 'bg-[#22C55E] text-[#05130B]'
-                  : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
-              }`}
+              disabled={!canUndo}
+              onClick={onUndo}
+              title="Undo"
+              className="min-h-[30px] px-2 rounded-lg bg-[#0B1220] hover:bg-[#16263D] disabled:opacity-40 border border-[#243449] text-[11px] font-bold text-[#F8FAFC] inline-flex items-center gap-1 cursor-pointer"
             >
-              <Route className="w-4 h-4 shrink-0" />
-              <span>WADDO GAAR AH</span>
+              <Undo2 className="w-3 h-3 text-sky-400" />
+              <span>Undo</span>
             </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeModalTab === 'block'}
-              onClick={() => setActiveModalTab('block')}
-              className={`min-h-[40px] px-3 rounded-lg text-xs font-extrabold flex items-center justify-center gap-2 transition-colors cursor-pointer ${
-                activeModalTab === 'block'
-                  ? 'bg-[#22C55E] text-[#05130B]'
-                  : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
-              }`}
-            >
-              <Grid className="w-4 h-4 shrink-0" />
-              <span>SIXID BLOCK</span>
-            </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Xidh"
+            className="h-7 w-7 rounded-lg hover:bg-[#16263D] text-[#94A3B8] hover:text-white flex items-center justify-center cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
 
-          {activeModalTab === 'roads' ? (
-            <div className="space-y-3.5">
-              {/* Integrity Status Banner */}
-              {integrity && (
-                <div
-                  className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
-                    integrity.isValid
-                      ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
-                      : 'bg-rose-950/45 border-rose-500/50 text-rose-200'
-                  }`}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {integrity.isValid ? (
-                      <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                    ) : (
-                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                    )}
-                    <span className="font-bold truncate">
-                      {integrity.isValid
-                        ? 'Hubinta Geometry: 0 Is-dulsaaran · Dhammaan Blocks & Waddooyinku waa sax'
-                        : integrity.warnings[0] || 'Waxaa la helay cillad geometry ah'}
-                    </span>
-                  </div>
-                  <span className="shrink-0 font-mono text-[10px] opacity-85 tabular-nums">
-                    {subdivisionResult?.blocks.length || 0} Blk · {subdivisionResult?.roads?.length || 0} Jid
-                  </span>
-                </div>
-              )}
+      {/* Main Tab Selector (WADDO GAAR AH vs SIXID BLOCK) */}
+      <div className="grid grid-cols-2 gap-1 p-1 bg-[#07101E] border-b border-[#243449] shrink-0">
+        <button
+          type="button"
+          onClick={() => setActiveMainTab('roads')}
+          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            activeMainTab === 'roads'
+              ? 'bg-[#22C55E] text-[#05130B]'
+              : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
+          }`}
+        >
+          <Route className="w-3.5 h-3.5 shrink-0" />
+          <span>WADDO GAAR AH</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveMainTab('block')}
+          className={`min-h-[36px] px-2.5 rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            activeMainTab === 'block'
+              ? 'bg-[#22C55E] text-[#05130B]'
+              : 'bg-[#0F1B2D] text-[#94A3B8] hover:text-white border border-[#243449]'
+          }`}
+        >
+          <Grid className="w-3.5 h-3.5 shrink-0" />
+          <span>SIXID BLOCK</span>
+        </button>
+      </div>
 
-              {/* Add Custom Road Form (Direction + First + Second Adjacent + Width) */}
-              <form
-                onSubmit={handleAddSpecialRoad}
-                className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-3"
-              >
-                <div className="text-xs font-extrabold text-amber-400 flex items-center gap-1.5">
-                  <Plus className="w-4 h-4" />
-                  <span>Ku Dar Waddo Gaar ah (Between Columns / Between Rows)</span>
-                </div>
+      {/* Sub-Tabs for each Main Tab */}
+      {activeMainTab === 'roads' ? (
+        <div className="grid grid-cols-2 gap-1 px-3 py-2 bg-[#08101C] border-b border-[#243449] shrink-0 text-[11px] font-bold">
+          <button
+            type="button"
+            onClick={() => setActiveRoadSubTab('add_road')}
+            className={`py-1.5 px-2 rounded-md transition-colors cursor-pointer text-center ${
+              activeRoadSubTab === 'add_road'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            + Ku Dar Waddo
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveRoadSubTab('list_roads')}
+            className={`py-1.5 px-2 rounded-md transition-colors cursor-pointer text-center ${
+              activeRoadSubTab === 'list_roads'
+                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            Liiska Waddooyinka ({normalizedRoads.length})
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-3 gap-1 px-2.5 py-2 bg-[#08101C] border-b border-[#243449] shrink-0 text-[10.5px] font-bold">
+          <button
+            type="button"
+            onClick={() => setActiveBlockSubTab('two_mode')}
+            className={`py-1.5 px-1 rounded-md transition-colors cursor-pointer text-center truncate ${
+              activeBlockSubTab === 'two_mode'
+                ? 'bg-[#22C55E]/25 text-emerald-300 border border-[#22C55E]/50'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            Habka Rotations
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveBlockSubTab('anchor_dim')}
+            className={`py-1.5 px-1 rounded-md transition-colors cursor-pointer text-center truncate ${
+              activeBlockSubTab === 'anchor_dim'
+                ? 'bg-[#22C55E]/25 text-emerald-300 border border-[#22C55E]/50'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            Cabbirka L × W
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveBlockSubTab('manual_bear')}
+            className={`py-1.5 px-1 rounded-md transition-colors cursor-pointer text-center truncate ${
+              activeBlockSubTab === 'manual_bear'
+                ? 'bg-[#22C55E]/25 text-emerald-300 border border-[#22C55E]/50'
+                : 'text-[#94A3B8] hover:text-white'
+            }`}
+          >
+            Axis &amp; Bearing
+          </button>
+        </div>
+      )}
 
-                <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
-                  <button
-                    type="button"
-                    onClick={() => setDirection('between_columns')}
-                    className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                      direction === 'between_columns'
-                        ? 'bg-[#22C55E] text-[#05130B]'
-                        : 'text-[#94A3B8] hover:text-white'
+      {/* Content Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-3 text-xs">
+        {activeMainTab === 'roads' ? (
+          <div>
+            {activeRoadSubTab === 'add_road' ? (
+              <div className="space-y-3">
+                {integrity && (
+                  <div
+                    className={`rounded-xl border px-3 py-2 flex items-center justify-between gap-2 text-[11px] ${
+                      integrity.isValid
+                        ? 'bg-emerald-950/35 border-emerald-500/40 text-emerald-200'
+                        : 'bg-rose-950/45 border-rose-500/50 text-rose-200'
                     }`}
                   >
-                    <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
-                    <span>Between Columns (C)</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDirection('between_rows')}
-                    className={`min-h-[38px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                      direction === 'between_rows'
-                        ? 'bg-[#22C55E] text-[#05130B]'
-                        : 'text-[#94A3B8] hover:text-white'
-                    }`}
-                  >
-                    <Layers className="w-3.5 h-3.5 shrink-0" />
-                    <span>Between Rows (R)</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                      {direction === 'between_columns' ? 'Kolonka 1aad' : 'Safka 1aad'}
-                    </label>
-                    <select
-                      value={firstIndex}
-                      onChange={(e) => handleChangeFirst(Number(e.target.value))}
-                      aria-label="Kolonka ama safka 1aad"
-                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                    >
-                      {activeAxisNumbers.slice(0, -1).map((n) => (
-                        <option key={n} value={n}>
-                          {prefix}
-                          {n}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center gap-2 min-w-0">
+                      {integrity.isValid ? (
+                        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
+                      <span className="font-bold truncate">
+                        {integrity.isValid ? 'Geometry waa sax' : 'Cillad geometry ah'}
+                      </span>
+                    </div>
                   </div>
+                )}
 
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                      {direction === 'between_columns'
-                        ? 'Kolonka 2aad (Isku xiga)'
-                        : 'Safka 2aad (Isku xiga)'}
-                    </label>
-                    <select
-                      value={secondIndex}
-                      onChange={(e) => handleChangeSecond(Number(e.target.value))}
-                      aria-label="Kolonka ama safka 2aad"
-                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                    >
-                      {activeAxisNumbers.slice(1).map((n) => (
-                        <option key={n} value={n}>
-                          {prefix}
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                      Magaca Waddada
-                    </label>
-                    <input
-                      type="text"
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder={`Tusaale: Waddo ${prefix}${firstIndex}–${prefix}${secondIndex}`}
-                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-[10.5px] font-bold text-[#94A3B8] mb-1">
-                      Ballaca Waddada (mitir)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={250}
-                      step="any"
-                      value={widthM}
-                      onChange={(e) => setWidthM(e.target.value)}
-                      className="w-full min-h-[40px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 py-1.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none focus:border-emerald-500"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full min-h-[42px] rounded-xl bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-md"
+                <form
+                  onSubmit={handleAddSpecialRoad}
+                  className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2.5"
                 >
-                  <Check className="w-4 h-4 stroke-[2.5]" />
-                  <span>
-                    Ku Dar Waddo ({prefix}
-                    {Math.min(firstIndex, secondIndex)}–{prefix}
-                    {Math.max(firstIndex, secondIndex)} · {widthM || 0}m)
-                  </span>
-                </button>
-              </form>
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
+                    <button
+                      type="button"
+                      onClick={() => setDirection('between_columns')}
+                      className={`min-h-[34px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        direction === 'between_columns'
+                          ? 'bg-[#22C55E] text-[#05130B]'
+                          : 'text-[#94A3B8] hover:text-white'
+                      }`}
+                    >
+                      <ArrowLeftRight className="w-3 h-3 shrink-0" />
+                      <span>Columns (C)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirection('between_rows')}
+                      className={`min-h-[34px] rounded-lg px-2 py-1 font-bold text-[11px] flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        direction === 'between_rows'
+                          ? 'bg-[#22C55E] text-[#05130B]'
+                          : 'text-[#94A3B8] hover:text-white'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3 shrink-0" />
+                      <span>Rows (R)</span>
+                    </button>
+                  </div>
 
-              {/* List of Custom Roads with Edit Width / Delete */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#94A3B8] mb-0.5">
+                        {direction === 'between_columns' ? 'Kolonka 1aad' : 'Safka 1aad'}
+                      </label>
+                      <select
+                        value={firstIndex}
+                        onChange={(e) => handleChangeFirst(Number(e.target.value))}
+                        aria-label="Kolonka ama safka 1aad"
+                        className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-bold text-white focus:outline-none"
+                      >
+                        {activeAxisNumbers.slice(0, -1).map((n) => (
+                          <option key={n} value={n}>
+                            {prefix}
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#94A3B8] mb-0.5">
+                        {direction === 'between_columns' ? 'Kolonka 2aad' : 'Safka 2aad'}
+                      </label>
+                      <select
+                        value={secondIndex}
+                        onChange={(e) => handleChangeSecond(Number(e.target.value))}
+                        aria-label="Kolonka ama safka 2aad"
+                        className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-bold text-white focus:outline-none"
+                      >
+                        {activeAxisNumbers.slice(1).map((n) => (
+                          <option key={n} value={n}>
+                            {prefix}
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#94A3B8] mb-0.5">Magaca</label>
+                      <input
+                        type="text"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder={`Waddo ${prefix}${firstIndex}–${prefix}${secondIndex}`}
+                        className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-bold text-white focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-[#94A3B8] mb-0.5">Ballac (m)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={250}
+                        step="any"
+                        value={widthM}
+                        onChange={(e) => setWidthM(e.target.value)}
+                        className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="w-full min-h-[38px] rounded-xl bg-[#22C55E] hover:bg-emerald-600 text-[#05130B] text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-md"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Ku Dar Waddada (Live Update)</span>
+                  </button>
+                </form>
+              </div>
+            ) : (
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-[11px] font-extrabold text-[#94A3B8] uppercase tracking-wider">
+                <div className="flex items-center justify-between text-[11px] font-extrabold text-[#94A3B8] uppercase">
                   <span>Waddooyinka Gaarka ah ({normalizedRoads.length})</span>
-                  <span className="font-mono text-[10px]">
-                    Anchor: Block Tusaale (C{sampleC}-R{sampleR})
-                  </span>
                 </div>
 
                 {normalizedRoads.length === 0 ? (
-                  <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3.5 text-center text-xs text-[#94A3B8]">
-                    Weli laguma darin waddo gaar ah. Ballaca caadiga ah hadda waa{' '}
-                    <strong className="text-white">
-                      {subdivisionState.params.rU}m × {subdivisionState.params.rV}m
-                    </strong>
-                    .
+                  <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 text-center text-xs text-[#94A3B8]">
+                    Weli laguma darin waddo gaar ah.
                   </div>
                 ) : (
                   <div className="space-y-2">
                     {normalizedRoads.map((sr) => {
                       const low = Math.min(sr.firstIndex ?? sr.index, sr.secondIndex ?? sr.index + 1);
-                      const high = Math.max(
-                        sr.firstIndex ?? sr.index,
-                        sr.secondIndex ?? sr.index + 1
-                      );
+                      const high = Math.max(sr.firstIndex ?? sr.index, sr.secondIndex ?? sr.index + 1);
                       const pfx = sr.direction === 'between_columns' ? 'C' : 'R';
                       const isEditing = editingRoadId === sr.id;
-                      const isSelected = selectedRoadId === sr.id;
 
                       return (
                         <div
                           key={sr.id}
-                          onClick={() => setSelectedRoadId(sr.id)}
-                          className={`rounded-xl border p-3 transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-[#112036] border-amber-400/70'
-                              : 'bg-[#0F1B2D] border-[#243449] hover:border-[#38BDF8]/50'
-                          }`}
+                          className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-2.5 space-y-2"
                         >
                           {isEditing ? (
-                            <div
-                              className="space-y-2"
-                              onClick={(e) => e.stopPropagation()}
-                            >
+                            <div className="space-y-2">
                               <div className="grid grid-cols-2 gap-2">
                                 <input
                                   type="text"
                                   value={editName}
                                   onChange={(e) => setEditName(e.target.value)}
-                                  className="min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white focus:outline-none focus:border-emerald-500"
-                                  aria-label="Magaca waddada la beddelayo"
+                                  className="min-h-[32px] rounded bg-[#07101E] border px-2 text-xs text-white"
+                                  aria-label="Magaca waddada"
                                 />
                                 <input
                                   type="number"
                                   min={1}
                                   max={250}
-                                  step="any"
                                   value={editWidthM}
                                   onChange={(e) => setEditWidthM(e.target.value)}
-                                  className="min-h-[36px] rounded-lg bg-[#07101E] border border-amber-400/60 px-2.5 text-xs font-extrabold text-amber-300 tabular-nums focus:outline-none"
-                                  aria-label="Ballaca waddada la beddelayo"
+                                  className="min-h-[32px] rounded bg-[#07101E] border px-2 text-xs text-amber-300 font-bold"
+                                  aria-label="Ballaca waddada"
                                 />
                               </div>
-                              <div className="flex items-center justify-end gap-2">
+                              <div className="flex justify-end gap-1">
                                 <button
                                   type="button"
                                   onClick={() => setEditingRoadId(null)}
-                                  className="min-h-[32px] px-3 rounded-lg bg-[#07101E] border border-[#243449] text-[11px] font-bold text-[#94A3B8] cursor-pointer"
+                                  className="px-2.5 py-1 text-[11px] text-[#94A3B8] cursor-pointer"
                                 >
                                   Jooji
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleSaveEditRoad(sr)}
-                                  className="min-h-[32px] px-3 rounded-lg bg-[#22C55E] text-[#05130B] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                  className="px-2.5 py-1 text-[11px] bg-[#22C55E] text-black font-extrabold rounded cursor-pointer"
                                 >
-                                  <Check className="w-3.5 h-3.5" />
-                                  <span>Keydi Ballaca</span>
+                                  Keydi
                                 </button>
                               </div>
                             </div>
                           ) : (
                             <div className="flex items-center justify-between gap-2">
                               <div className="min-w-0">
-                                <div className="text-xs font-extrabold text-[#F8FAFC] truncate flex items-center gap-1.5">
-                                  <span>{sr.name}</span>
-                                  {isSelected && (
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                                  )}
+                                <div className="text-xs font-extrabold text-white truncate">
+                                  {sr.name}
                                 </div>
-                                <div className="text-[11px] text-[#94A3B8] space-x-2 mt-0.5 tabular-nums">
-                                  <span className="font-bold text-sky-300">
-                                    {sr.direction === 'between_columns'
-                                      ? 'Kolonnooyinka'
-                                      : 'Safafka'}{' '}
-                                    {pfx}
-                                    {low}–{pfx}
-                                    {high}
+                                <div className="text-[10.5px] text-[#94A3B8] space-x-1">
+                                  <span className="text-sky-300 font-bold">
+                                    {pfx}{low}–{pfx}{high}
                                   </span>
                                   <span>·</span>
-                                  <strong className="text-amber-300 font-extrabold">
-                                    {sr.widthM} m Ballac
-                                  </strong>
+                                  <strong className="text-amber-300">{sr.widthM}m</strong>
                                 </div>
                               </div>
-
-                              <div
-                                className="flex items-center gap-1.5 shrink-0"
-                                onClick={(e) => e.stopPropagation()}
-                              >
+                              <div className="flex items-center gap-1 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -705,17 +799,14 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
                                     setEditName(sr.name);
                                     setEditWidthM(String(sr.widthM));
                                   }}
-                                  title="Beddel ballaca ama magaca waddada"
-                                  className="min-h-[34px] px-2.5 rounded-lg bg-[#07101E] border border-[#243449] hover:border-amber-400 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  className="px-2 py-1 bg-[#07101E] border border-[#243449] text-amber-300 text-[10.5px] font-bold rounded cursor-pointer"
                                 >
-                                  <Edit3 className="w-3.5 h-3.5" />
-                                  <span>Beddel</span>
+                                  Beddel
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteSpecialRoad(sr)}
-                                  title="Tirtir waddada"
-                                  className="min-h-[34px] min-w-[34px] rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 hover:bg-rose-900/60 flex items-center justify-center cursor-pointer"
+                                  className="p-1 rounded bg-rose-950/40 text-rose-300 hover:bg-rose-900 cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -728,114 +819,232 @@ export const SpecialRoadsManagerModal: React.FC<SpecialRoadsManagerModalProps> =
                   </div>
                 )}
               </div>
-
-              {/* Selected Road Displacement Breakdown (Affected Beyond-Blocks vs Anchor) */}
-              {inspectedRoad && displacementDetails && (
-                <div className="rounded-xl bg-[#07101E] border border-amber-500/35 p-3 space-y-1.5 text-[11px]">
-                  <div className="flex items-center justify-between gap-2 font-extrabold text-amber-300">
-                    <span>
-                      Saamaynta Waddada: {inspectedRoad.name} ({displacementDetails.gapLabel})
-                    </span>
-                    <span className="tabular-nums">
-                      {displacementDetails.deltaM >= 0
-                        ? `+${displacementDetails.deltaM}m`
-                        : `${displacementDetails.deltaM}m`}
-                    </span>
-                  </div>
-                  <p className="text-[#94A3B8] leading-snug">
-                    • Blocks-ka dhinaca Block Tusaale (<strong>{displacementDetails.fixedCount}</strong>{' '}
-                    block) booskoodu isma beddelo.
-                  </p>
-                  <p className="text-[#CBD5E1] leading-snug">
-                    • Blocks-ka ka dambeeya waddadan ({displacementDetails.shiftedBlockIds.length}):{' '}
-                    <span className="font-mono text-emerald-300">
-                      {displacementDetails.shiftedBlockIds.length > 0
-                        ? displacementDetails.shiftedBlockIds.slice(0, 12).join(', ') +
-                          (displacementDetails.shiftedBlockIds.length > 12 ? '…' : '')
-                        : 'Ma jiraan'}
-                    </span>
-                  </p>
+            )}
+          </div>
+        ) : (
+          <div>
+            {activeBlockSubTab === 'two_mode' && (
+              <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2.5">
+                <div className="flex items-center gap-1.5 font-extrabold text-sky-300 text-xs">
+                  <Compass className="w-4 h-4 text-[#22C55E]" />
+                  <span>Two-Mode Rotation &amp; Live Preview</span>
                 </div>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-3.5">
-              {/* Block Alignment & Block Tusaale Axis Control Panel (Relocated from Map Layers) */}
-              {activeSampleAlignment && onAlignToSampleBlock && (
-                <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2">
-                  <div className="text-xs font-extrabold text-sky-300">
-                    Waafajinta &amp; Sixitaanka Block Tusaale (Axis &amp; Bearing Alignment)
+
+                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#07101E] border border-[#243449]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAlignmentMode('fixed_rotate');
+                      triggerLivePreview(rotationDeg, lengthM, widthMBlock, 'fixed_rotate');
+                    }}
+                    className={`min-h-[32px] px-2 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                      alignmentMode === 'fixed_rotate'
+                        ? 'bg-[#22C55E] text-[#05130B]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>Fixed + Rotate</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAlignmentMode('free_rotate');
+                      triggerLivePreview(rotationDeg, lengthM, widthMBlock, 'free_rotate');
+                    }}
+                    className={`min-h-[32px] px-2 rounded-lg text-[10px] font-extrabold flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                      alignmentMode === 'free_rotate'
+                        ? 'bg-[#22C55E] text-[#05130B]'
+                        : 'text-[#94A3B8] hover:text-white'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>Free + Rotate</span>
+                  </button>
+                </div>
+
+                {alignmentMode === 'free_rotate' && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <div>
+                      <label className="block text-[10px] text-[#94A3B8] mb-0.5">Dherer (m)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={lengthM}
+                        onChange={(e) => handleLengthInput(parseFloat(e.target.value) || 90)}
+                        className="w-full min-h-[32px] rounded bg-[#07101E] border px-2 text-xs font-bold text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-[#94A3B8] mb-0.5">Ballac (m)</label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={widthMBlock}
+                        onChange={(e) => handleWidthInput(parseFloat(e.target.value) || 48)}
+                        className="w-full min-h-[32px] rounded bg-[#07101E] border px-2 text-xs font-bold text-white"
+                      />
+                    </div>
                   </div>
+                )}
+
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-bold text-slate-300">Xagasha (Rotation):</span>
+                    <span className="font-black text-amber-300">{rotationDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-180}
+                    max={180}
+                    step={1}
+                    value={rotationDeg}
+                    onChange={(e) => handleRotationInput(parseFloat(e.target.value) || 0)}
+                    aria-label="Rotation angle slider"
+                    className="w-full h-1.5 bg-[#1B2A4A] rounded-lg cursor-pointer accent-[#22C55E]"
+                  />
+                  <div className="flex items-center justify-between gap-1 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleRotationInput(rotationDeg - 5)}
+                      className="px-2 py-1 bg-[#07101E] border rounded text-[10px] font-bold text-white"
+                    >
+                      −5°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRotationInput(rotationDeg - 1)}
+                      className="px-2 py-1 bg-[#07101E] border rounded text-[10px] font-bold text-white"
+                    >
+                      −1°
+                    </button>
+                    <input
+                      type="number"
+                      value={rotationDeg}
+                      onChange={(e) => handleRotationInput(parseFloat(e.target.value) || 0)}
+                      aria-label="Rotation angle numeric input"
+                      className="w-16 px-2 py-1 bg-[#07101E] border border-sky-400 text-center text-xs font-black text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleRotationInput(rotationDeg + 1)}
+                      className="px-2 py-1 bg-[#07101E] border rounded text-[10px] font-bold text-white"
+                    >
+                      +1°
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRotationInput(rotationDeg + 5)}
+                      className="px-2 py-1 bg-[#07101E] border rounded text-[10px] font-bold text-white"
+                    >
+                      +5°
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-2 border-t border-[#243449]">
+                  <button
+                    type="button"
+                    onClick={handleResetChanges}
+                    className="px-2 py-1 bg-slate-800 text-slate-300 text-[10.5px] font-bold rounded cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={handleCancelChanges}
+                      className="px-2 py-1 bg-rose-950/60 text-rose-300 text-[10.5px] font-bold rounded cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleApplyChanges}
+                      className="px-3 py-1 bg-[#22C55E] text-black text-[10.5px] font-black rounded cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>Apply</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeBlockSubTab === 'anchor_dim' && (
+              <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2.5">
+                <div className="text-xs font-extrabold text-sky-300">
+                  Cabbirka Rasmiga ah (Anchor Block L × W)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">Dherer L (m)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      value={sampleLenInput}
+                      onChange={(e) => setSampleLenInput(e.target.value)}
+                      className="w-full min-h-[36px] rounded bg-[#07101E] border px-2 text-xs font-bold text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">Ballac W (m)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      value={sampleWidInput}
+                      onChange={(e) => setSampleWidInput(e.target.value)}
+                      className="w-full min-h-[36px] rounded bg-[#07101E] border px-2 text-xs font-bold text-white"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleApplySampleBlockResize}
+                  className="w-full min-h-[36px] rounded-lg bg-sky-500 hover:bg-sky-400 text-[#04111D] text-xs font-extrabold cursor-pointer"
+                >
+                  Cusboonaysii Cabbirka Block
+                </button>
+              </div>
+            )}
+
+            {activeBlockSubTab === 'manual_bear' && (
+              <div className="rounded-xl bg-[#0F1B2D] border border-[#243449] p-3 space-y-2">
+                <div className="text-xs font-extrabold text-sky-300">
+                  Axis &amp; Bearing Alignment
+                </div>
+                {activeSampleAlignment && onAlignToSampleBlock ? (
                   <SampleBlockAxisControlCard
                     alignment={activeSampleAlignment}
                     onAlign={onAlignToSampleBlock}
                     isPaperMode={false}
+                    compactBanner={true}
                     onOpenManualDraw={onOpenManualDraw}
                     onOpenGpsTracking={onOpenGpsTracking}
                   />
-                </div>
-              )}
-
-              {/* Sample Block Anchor Dimension Sync (L × W) */}
-              <div className="rounded-xl bg-[#0F1B2D]/80 border border-[#243449] p-3 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-extrabold text-sky-300">
-                    Cabbirka Block Tusaale (Anchor Block L × W)
-                  </span>
-                  <span className="text-[10px] text-[#94A3B8]">
-                    Isbeddelku wuxuu cusboonaysiiyaa blocks &amp; plots
-                  </span>
-                </div>
-                <div className="flex items-end gap-2">
-                  <div className="flex-1">
-                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">
-                      Dherer L (m)
-                    </label>
-                    <input
-                      type="number"
-                      min={5}
-                      step="any"
-                      value={sampleLenInput}
-                      onChange={(e) => setSampleLenInput(e.target.value)}
-                      className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
-                    />
+                ) : (
+                  <div className="text-xs text-[#94A3B8] text-center py-2">
+                    Fadlan soo gali Block Tusaale si aad u habayso Bearings-ka.
                   </div>
-                  <div className="flex-1">
-                    <label className="block text-[10px] text-[#94A3B8] mb-0.5">
-                      Ballac W (m)
-                    </label>
-                    <input
-                      type="number"
-                      min={5}
-                      step="any"
-                      value={sampleWidInput}
-                      onChange={(e) => setSampleWidInput(e.target.value)}
-                      className="w-full min-h-[36px] rounded-lg bg-[#07101E] border border-[#243449] px-2.5 text-xs font-bold text-white tabular-nums"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleApplySampleBlockResize}
-                    className="min-h-[36px] px-3 rounded-lg bg-sky-500 hover:bg-sky-400 text-[#04111D] text-xs font-extrabold shrink-0 cursor-pointer"
-                  >
-                    Cusboonaysii
-                  </button>
-                </div>
+                )}
               </div>
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
+      </div>
 
-        {/* Footer */}
-        <div className="px-4 py-3 border-t border-[#243449] flex justify-end shrink-0 bg-[#0B1220]">
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-h-[40px] px-5 rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] text-xs font-extrabold cursor-pointer"
-          >
-            Xidh
-          </button>
-        </div>
+      {/* Footer */}
+      <div className="px-3.5 py-2.5 border-t border-[#243449] flex justify-between items-center shrink-0 bg-[#0B1220]">
+        <span className="text-[10px] text-[#94A3B8]">
+          {activeMainTab === 'roads' ? 'Waddooyinka Gaarka ah' : 'Sixid Block & Live Preview'}
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="min-h-[34px] px-4 rounded-xl bg-[#0F1B2D] hover:bg-[#16263D] border border-[#243449] text-xs font-extrabold cursor-pointer text-white"
+        >
+          Xidh
+        </button>
       </div>
     </div>
   );

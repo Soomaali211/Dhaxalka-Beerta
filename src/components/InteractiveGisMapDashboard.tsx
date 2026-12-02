@@ -5113,26 +5113,6 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
             </div>
           )}
 
-        {/* COMPACT SAMPLE BLOCK INDEPENDENT AXIS & MANUAL BEARING BANNER (Dherer / Ballac / Bearing °) */}
-        {currentHasMap &&
-          activeSampleAlignment &&
-          (activeSampleAlignment.hasMismatch || keepAlignmentBannerPinned) &&
-          dismissedMismatchSig !== currentMismatchSig && (
-            <div className="absolute left-2.5 top-2.5 z-25 w-[min(292px,calc(100vw-4.5rem))] max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain">
-              <SampleBlockAxisControlCard
-                alignment={activeSampleAlignment}
-                onAlign={handleAlignToSampleBlock}
-                onDismiss={() => {
-                  setKeepAlignmentBannerPinned(false);
-                  setDismissedMismatchSig(currentMismatchSig);
-                }}
-                isPaperMode={isPaperMode}
-                compactBanner
-                onOpenManualDraw={() => handleStartOfficialCreate('sample_block', 'manual')}
-                onOpenGpsTracking={() => handleStartOfficialCreate('sample_block', 'gps')}
-              />
-            </div>
-          )}
 
         {/* RIGHT-SIDE FLOATING ICON-ONLY GIS TOOLBAR (+, −, Fit, GPS | Lakabyo, Muuqaalka & Sumadaha, Waddooyin Gaar ah) */}
         <div
