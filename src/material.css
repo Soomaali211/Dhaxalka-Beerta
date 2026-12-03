@@ -1,27 +1,88 @@
-/* Classic Material Design layer (dark surface + green primary).
-   Overrides only: no logic, no data, no storage touched. Imported AFTER index.css. */
+/* Material Design 3 — minimal layer (dark, harmonised with the existing navy surfaces).
+   Overrides/additions only: no logic, data or storage touched. Imported AFTER index.css. */
 :root {
-  --md-primary: #2E7D32;
-  --md-primary-light: #81C784;
-  --md-accent: #FFB300;
-  --md-surface: #1E1E1E;
-  --md-elev-4: 0 2px 4px -1px rgba(0,0,0,.2), 0 4px 5px rgba(0,0,0,.14), 0 1px 10px rgba(0,0,0,.12);
-  --md-elev-8: 0 5px 5px -3px rgba(0,0,0,.2), 0 8px 10px 1px rgba(0,0,0,.14), 0 3px 14px 2px rgba(0,0,0,.12);
-  --md-elev-6: 0 3px 5px -1px rgba(0,0,0,.2), 0 6px 10px rgba(0,0,0,.14), 0 1px 18px rgba(0,0,0,.12);
+  --md-primary: #86D993;
+  --md-on-primary: #00391B;
+  --md-primary-container: #0F5128;
+  --md-on-primary-container: #A3F6AE;
+  --md-secondary-container: #384B3A;
+  --md-on-secondary-container: #D3E8D5;
+  --md-surface: #0F172A;
+  --md-surface-container-low: #131C2F;
+  --md-surface-container: #172338;
+  --md-surface-container-high: #1E2B43;
+  --md-on-surface: #E2E8F0;
+  --md-on-surface-variant: #A9B8D0;
+  --md-outline: #64748B;
+  --md-outline-variant: #2B3A55;
+  --md-error: #FFB4AB;
+  --md-error-container: #5C1A16;
+  --md-tertiary: #FFD479;
+  --md-radius-s: 8px;
+  --md-radius-m: 12px;
+  --md-radius-l: 16px;
+  --md-elev-3: 0 1px 3px 1px rgba(0,0,0,.15), 0 1px 2px rgba(0,0,0,.30);
+}
+/* Light scope (paper map mode) */
+.md-paper {
+  --md-primary: #1B6B36;
+  --md-on-primary: #FFFFFF;
+  --md-primary-container: #A3F6AE;
+  --md-on-primary-container: #00210C;
+  --md-secondary-container: #D3E8D5;
+  --md-on-secondary-container: #0E1F12;
+  --md-surface: #F8FAF5;
+  --md-surface-container-low: #F2F5EE;
+  --md-surface-container: #ECEFE8;
+  --md-surface-container-high: #E6E9E2;
+  --md-on-surface: #191C19;
+  --md-on-surface-variant: #424940;
+  --md-outline: #727970;
+  --md-outline-variant: #C2C9BF;
+  --md-error: #BA1A1A;
+  --md-error-container: #FFDAD6;
+  --md-tertiary: #7A5900;
 }
 body { font-family: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif; }
 
-.md-appbar { background: var(--md-primary); color: #fff; box-shadow: var(--md-elev-4); }
-.md-iconbtn { color: #fff; border-radius: 9999px; background: transparent; transition: background-color .15s; }
-.md-iconbtn:hover:not(:disabled) { background: rgba(255,255,255,.12); }
-.md-iconbtn:disabled { color: rgba(255,255,255,.4); }
+/* Top app bar (small, flat) */
+.md-appbar { background: var(--md-surface); color: var(--md-on-surface); }
+.md-iconbtn { color: var(--md-on-surface-variant); border-radius: 9999px; background: transparent; transition: background-color .15s; }
+.md-iconbtn:hover:not(:disabled) { background: color-mix(in srgb, var(--md-on-surface) 8%, transparent); }
+.md-iconbtn:disabled { opacity: .38; }
 
-.md-bottomnav { background: var(--md-surface); box-shadow: var(--md-elev-8); }
+/* Navigation bar */
+.md-bottomnav { background: var(--md-surface-container); }
 
-/* FAB: Material accent (amber), 56dp, elevation 6dp. Selector uses the existing aria-label; no JS change. */
+/* FAB: primary container, 16dp radius, 56dp (existing aria-label, no JS change) */
 button[aria-label="Ficil Degdeg ah (+)"] {
-  background: var(--md-accent) !important;
-  color: #212121 !important;
-  box-shadow: var(--md-elev-6) !important;
+  background: var(--md-primary-container) !important;
+  color: var(--md-on-primary-container) !important;
+  border-radius: var(--md-radius-l) !important;
+  box-shadow: var(--md-elev-3) !important;
 }
-button[aria-label="Ficil Degdeg ah (+)"]:hover { background: #FFA000 !important; }
+button[aria-label="Ficil Degdeg ah (+)"]:hover { filter: brightness(1.1); }
+
+/* Cards & controls (used by the block-correction card) */
+.md-card { background: var(--md-surface-container); color: var(--md-on-surface); border-radius: var(--md-radius-l); }
+.md-subcard { background: var(--md-surface-container-high); border-radius: var(--md-radius-m); }
+.md-muted { color: var(--md-on-surface-variant); }
+.md-btn { min-height: 40px; padding: 0 20px; border-radius: 9999px; font-size: 14px; font-weight: 500; letter-spacing: .1px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; border: 0; transition: filter .15s, background-color .15s; }
+.md-btn:disabled { opacity: .38; cursor: not-allowed; }
+.md-btn-filled { background: var(--md-primary); color: var(--md-on-primary); }
+.md-btn-filled:hover:not(:disabled) { filter: brightness(1.08); }
+.md-btn-tonal { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.md-btn-outlined { background: transparent; color: var(--md-primary); border: 1px solid var(--md-outline); }
+.md-btn-text { background: transparent; color: var(--md-primary); padding: 0 12px; }
+.md-btn-sm { min-height: 32px; padding: 0 14px; font-size: 12px; }
+.md-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--md-outline); border-radius: 9999px; overflow: hidden; }
+.md-seg > button { min-height: 36px; font-size: 12px; font-weight: 500; color: var(--md-on-surface); background: transparent; border: 0; display: inline-flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; }
+.md-seg > button + button { border-left: 1px solid var(--md-outline); }
+.md-seg > button[aria-pressed="true"] { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.md-field { width: 100%; min-height: 40px; border-radius: 4px; border: 1px solid var(--md-outline); background: transparent; color: var(--md-on-surface); padding: 0 12px; font-size: 14px; }
+.md-field:focus { outline: 2px solid var(--md-primary); outline-offset: -1px; border-color: transparent; }
+.md-field:disabled, .md-field[readonly] { opacity: .6; }
+.md-chip { display: inline-flex; align-items: center; min-height: 24px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 500; }
+.md-chip-tonal { background: var(--md-secondary-container); color: var(--md-on-secondary-container); }
+.md-chip-warn { background: var(--md-error-container); color: var(--md-error); }
+.md-slider { width: 100%; accent-color: var(--md-primary); }

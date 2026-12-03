@@ -90,8 +90,13 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
           </button>
 
           <div className="min-w-0 pl-1">
-            <h1 className="text-xl font-medium text-white truncate leading-6">{sectionTitle}</h1>
-            <div className="flex items-center gap-1.5 text-xs text-white/90 truncate leading-4">
+            <h1 className="text-[22px] font-normal truncate leading-7" style={{ color: 'var(--md-on-surface)' }}>
+              {sectionTitle}
+            </h1>
+            <div
+              className="flex items-center gap-1.5 text-xs truncate leading-4"
+              style={{ color: 'var(--md-on-surface-variant)' }}
+            >
               <span className="truncate">{sectionSubtitle}</span>
               <span className="hidden sm:inline" aria-hidden="true">
                 ·
@@ -157,10 +162,10 @@ export const MobileTopAppBar: React.FC<MobileTopAppBarProps> = ({
               type="button"
               onClick={onOpenPrintLayout}
               title="Fur Naqshadeeyaha Daabacaadda (Print Layout)"
-              className="hidden lg:flex md-iconbtn min-h-[48px] px-3 items-center justify-center gap-2 text-sm font-medium tracking-wide cursor-pointer"
+              className="hidden lg:inline-flex md-btn md-btn-text gap-2 ml-1"
             >
               <Printer className="w-5 h-5" />
-              <span>PRINT LAYOUT</span>
+              <span>Print Layout</span>
             </button>
           )}
         </div>
