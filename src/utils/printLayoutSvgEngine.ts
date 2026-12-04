@@ -32,7 +32,7 @@ import {
   OfficialBoundaryClipContext,
   resolveOfficialBoundaryContext,
 } from './boundaryDisplayClipper';
-import { hydrateCaseSubdivisionSnapshot } from './caseManagementEngine';
+import { hydrateCaseSubdivisionSnapshot, isCaseVisibleOnMap } from './caseManagementEngine';
 import { computeMapOverlayAnalysisGeometry } from './gisAnalysisEngine';
 import { computeLandSubdivision } from './landSubdivisionEngine';
 import {
@@ -1382,6 +1382,40 @@ function renderMapFrameSvg(
       });
       parts.push(`</g>`);
     }
+  }
+
+  // Render other active/visible open projects inside the map frame with identical high-fidelity style
+  const secondaryVisibleCases = context.savedCases.filter(
+    (c) => c.id !== savedCase?.id && isCaseVisibleOnMap(c, context.activeCaseId)
+  );
+  if (secondaryVisibleCases.length > 0) {
+    parts.push(`<g data-layer="co-visible-open-projects">`);
+    secondaryVisibleCases.forEach((sc) => {
+      const secProj = resolveProjectGisData(sc.id, context);
+      if (!secProj.result) return;
+      const secResult = secProj.result;
+      const secState = secProj.state;
+      const secBoundaryCtx = resolveOfficialBoundaryContext(secState, secResult);
+
+      const secBrings = secBoundaryCtx && secBoundaryCtx.ringsUtm.length > 1 ? secBoundaryCtx.ringsUtm : [secResult.bring];
+      secBrings.forEach((bRing) => {
+        if (bRing.length < 3) return;
+        parts.push(
+          `<polygon points="${buildPolygonPoints(bRing, toMm)}" fill="none" stroke="#2563EB" stroke-width="0.55" stroke-dasharray="3 2"/>`
+        );
+      });
+
+      secResult.plots.forEach((p) => {
+        const rings = getClippedPolygonRings(p.rect, clipCfg.plots, secBoundaryCtx);
+        rings.forEach((ring) => {
+          if (ring.length < 3) return;
+          parts.push(
+            `<polygon points="${buildPolygonPoints(ring, toMm)}" fill="#FFFFFF" fill-opacity="0.95" stroke="#475569" stroke-width="0.22"/>`
+          );
+        });
+      });
+    });
+    parts.push(`</g>`);
   }
 
   // 4. Vector Map Labels (Block IDs, Plot IDs, Other Labels)

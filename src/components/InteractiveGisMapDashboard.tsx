@@ -167,6 +167,7 @@ type ActiveMapPointerTool =
 
 interface InteractiveGisMapDashboardProps {
   activeCaseId?: string;
+  activeCaseIds?: string[];
   activeCase?: SavedInheritanceCase | null;
   currentHasMap: boolean;
   subdivisionState: LandSubdivisionState;
@@ -177,6 +178,7 @@ interface InteractiveGisMapDashboardProps {
   onSelectTargetScope: (scope: string) => void;
   onSelectSavedCase: (sc: SavedInheritanceCase) => void;
   onToggleProjectMapVisibility?: (projectId: string, nextVisible?: boolean) => void;
+  onToggleProjectActive?: (projectId: string) => void;
   onCreateProject?: (params: {
     caseName: string;
     description?: string;
@@ -383,6 +385,7 @@ function makeSafePlotBadgeEl(text: string, isPaper: boolean, ownerShort?: string
 
 export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProps> = ({
   activeCaseId,
+  activeCaseIds,
   activeCase = null,
   currentHasMap,
   subdivisionState,
@@ -392,6 +395,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
   onSelectTargetScope,
   onSelectSavedCase,
   onToggleProjectMapVisibility,
+  onToggleProjectActive,
   onCreateProject,
   onUpdateSubdivisionState,
   onOpenCartographicPdfModal,
@@ -3006,15 +3010,13 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         if (layersVisible.plots) {
           ov.plots.forEach((p) => {
             const geom = p.latLngPolygons.length === 1 ? p.latLngPolygons[0] : p.latLngPolygons;
-            const fill = p.isValidHalf ? '#CCFBF1' : ov.accentColor;
+            const fill = p.isValidHalf ? '#CCFBF1' : '#FFFFFF';
             const poly = L.polygon(geom, {
-              color: isPaper ? '#1E293B' : ov.accentColor,
+              color: isPaper ? '#1E293B' : '#475569',
               weight: 1.0,
               opacity: 0.9,
               fillColor: fill,
-              fillOpacity: p.isValidHalf
-                ? 0.75
-                : Math.max(0.12, Math.min(0.6, 0.35 * plotOpacityScale)),
+              fillOpacity: p.isValidHalf ? 0.75 : 0.95,
             });
             poly.bindTooltip(
               makeSafeTooltipEl(
@@ -5516,12 +5518,12 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                   </div>
                 )}
 
-              {/* ==================== PANEL 1: LAKABYADA (WITH GOOGLE SATELLITE) ==================== */}
+              {/* ==================== PANEL 1: NOOCYADA KHARIIRADA (BASEMAPS) ==================== */}
               {openRightPanel === 'layers' && (
-                <div className="space-y-2.5 text-xs">
+                <div className="space-y-3 text-xs">
                   {/* Basemap Switcher with Google Satellite */}
-                  <div className="pb-2 border-b border-current/10 space-y-1.5">
-                    <span className="block text-[10.5px] font-bold opacity-75">
+                  <div className="space-y-1.5">
+                    <span className="block text-[11px] font-bold opacity-75">
                       Nooca Khariidadda:
                     </span>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -5602,7 +5604,7 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
                     </div>
 
                     {(basemapMode === 'google_satellite' || basemapMode === 'satellite') && (
-                      <label className="pt-1 flex items-center justify-between gap-2 text-[11px] font-semibold cursor-pointer select-none">
+                      <label className="pt-1.5 flex items-center justify-between gap-2 text-[11px] font-semibold cursor-pointer select-none">
                         <span>Magacyada Goobaha (Hybrid)</span>
                         <input
                           type="checkbox"
@@ -5615,306 +5617,8 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
 
                     {basemapMode === 'google_satellite' && (
                       <p className="text-[10px] opacity-70 leading-snug">
-                        Khariidadda Google Satellite waxay toos ugu xidhan tahay sawirrada dayax-gacmeedka Google Maps oo 100% ku qotoma cabbiraadda dhulka.
+                        Khariidadda Google Satellite waxay toos ugu xidhan tahay sawirrada dayax-gacmeedka Google Maps.
                       </p>
-                    )}
-                  </div>
-
-
-
-                  {/* Active Layer Selector for "Zoom Active Layer" */}
-                  {currentHasMap && subdivisionResult && (
-                    <div className="pb-2.5 border-b border-current/10 space-y-1">
-                      <label className="block text-[10.5px] font-bold opacity-75">
-                        Lakabka Firfircoon (Zoom Active Layer):
-                      </label>
-                      <select
-                        value={activeZoomLayer}
-                        onChange={(e) => {
-                          const nextKey = e.target.value;
-                          setActiveZoomLayer(nextKey);
-                          zoomToTargetLayerKey(nextKey);
-                        }}
-                        aria-label="Dooro lakabka firfircoon ee lagu dhowaanayo"
-                        className={`w-full min-h-[34px] rounded-lg border px-2 text-[11px] font-bold focus:outline-none cursor-pointer ${
-                          isPaperMode
-                            ? 'bg-slate-50 border-slate-300 text-slate-900'
-                            : 'bg-[#0F1B2D] border-[#243449] text-[#F8FAFC] focus:border-[#22C55E]'
-                        }`}
-                      >
-                        <option value="all_visible">Dhammaan Lakabyada Muuqda</option>
-                        {totalSelectedFeaturesCount > 0 && (
-                          <option value="selected_features">
-                            Features-ka La Doortay ({totalSelectedFeaturesCount})
-                          </option>
-                        )}
-                        <option value="boundary">Xuduudka Beerta</option>
-                        <option value="plots">Plots ({visiblePlots.length})</option>
-                        <option value="blocks">Blocks</option>
-                        <option value="roads">Dooxyada &amp; Jidadka Gudaha</option>
-                        {(subdivisionState.autoTierSummary?.detectedRoadLineLonLat ||
-                          subdivisionState.cityRoadAnchorLonLat) && (
-                          <option value="cityRoad">Waddada Magaalada</option>
-                        )}
-                        {(subdivisionResult.specialAreas?.length || 0) > 0 && (
-                          <option value="specialAreas">Aagagga Gaarka ah</option>
-                        )}
-                        {(subdivisionState.extraOverlayLayers || []).map((ex) => (
-                          <option key={ex.id} value={`extra:${ex.id}`}>
-                            {ex.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
-
-                  {/* Active Project Read-Only Context + Map-Display Layer Visibility & Z-Order */}
-                  <div className="space-y-1.5">
-                    {activeCase && (
-                      <div className="flex items-center justify-between gap-2 px-1 text-[10.5px] opacity-75">
-                        <span>Project-ka Furan:</span>
-                        <span className="font-bold truncate max-w-[165px]">
-                          {activeCase.caseName}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between gap-2 px-1">
-                      <span className="text-[10.5px] font-bold opacity-75">
-                        Lakabyada &amp; Kala Horreynta (Order):
-                      </span>
-                    </div>
-
-                    {[...layerOrder].reverse().map((layerKey, revIdx, revArr) => {
-                      const blocksCount =
-                        currentHasMap && subdivisionResult
-                          ? subdivisionResult.blocks.filter(
-                              (b) => !(b.preservedProps && b.preservedProps.syntheticBlock === true)
-                            ).length
-                          : 0;
-                      const specialAreasCount = subdivisionResult?.specialAreas?.length || 0;
-                      const extraCount = subdivisionState.extraOverlayLayers?.length || 0;
-                      if (layerKey === 'specialAreas' && specialAreasCount === 0) return null;
-                      if (layerKey === 'extraLayers' && extraCount === 0) return null;
-
-                      const layerMeta: Record<
-                        MapVectorLayerKey,
-                        { label: string; swatch: React.ReactNode; count?: number }
-                      > = {
-                        boundary: {
-                          label: 'Xuduudka Beerta',
-                          swatch: (
-                            <span className="w-3.5 h-2.5 border-2 border-[#E31A1C] bg-transparent shrink-0" />
-                          ),
-                        },
-                        roads: {
-                          label: 'Dooxyada & Jidadka Gudaha',
-                          swatch: <span className="w-3.5 h-0.5 bg-[#0284C7] shrink-0" />,
-                        },
-                        cityRoad: {
-                          label: 'Waddada Magaalada',
-                          swatch: <span className="w-3.5 h-0.5 bg-[#F59E0B] shrink-0" />,
-                        },
-                        plots: {
-                          label: 'Plots',
-                          swatch: (
-                            <span className="w-3.5 h-2.5 border border-slate-700 bg-white shrink-0" />
-                          ),
-                          count: visiblePlots.length,
-                        },
-                        blocks: {
-                          label: 'Blocks',
-                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#1D6F42] shrink-0" />,
-                          count: blocksCount,
-                        },
-                        specialAreas: {
-                          label: 'Aagagga Gaarka ah',
-                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#7C3AED] shrink-0" />,
-                          count: specialAreasCount,
-                        },
-                        extraLayers: {
-                          label: 'Lakabyada Dheeraadka ah',
-                          swatch: <span className="w-3.5 h-2.5 rounded-xs bg-[#38BDF8] shrink-0" />,
-                          count: extraCount,
-                        },
-                      };
-
-                      const meta = layerMeta[layerKey];
-                      return (
-                        <div
-                          key={layerKey}
-                          className="w-full flex items-center justify-between gap-1.5 font-semibold rounded-md px-1 py-0.5 hover:bg-current/5"
-                        >
-                          <label className="inline-flex items-center gap-2 min-w-0 flex-1 cursor-pointer select-none">
-                            <input
-                              type="checkbox"
-                              checked={layersVisible[layerKey]}
-                              onChange={() => toggleLayer(layerKey)}
-                              className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                            />
-                            {meta.swatch}
-                            <span className="truncate">{meta.label}</span>
-                          </label>
-                          <div className="inline-flex items-center gap-1 shrink-0">
-                            {meta.count !== undefined && (
-                              <span className="text-[10.5px] opacity-75 tabular-nums mr-0.5">
-                                {meta.count}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              disabled={revIdx === 0}
-                              onClick={() => moveLayerInOrder(layerKey, 1)}
-                              aria-label={`Kor u qaad ${meta.label}`}
-                              title="Kor u qaad (Bring forward)"
-                              className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-20 cursor-pointer disabled:cursor-default"
-                            >
-                              <ArrowUp className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              disabled={revIdx === revArr.length - 1}
-                              onClick={() => moveLayerInOrder(layerKey, -1)}
-                              aria-label={`Hoos u dhig ${meta.label}`}
-                              title="Hoos u dhig (Send backward)"
-                              className="p-0.5 rounded opacity-70 hover:opacity-100 disabled:opacity-20 cursor-pointer disabled:cursor-default"
-                            >
-                              <ArrowDown className="w-3 h-3" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                    <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                      <span className="inline-flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={showHalfPlots}
-                          onChange={() => setShowHalfPlots((prev) => !prev)}
-                          className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                        />
-                        <span className="w-3.5 h-2.5 rounded-xs bg-[#14B8A6] shrink-0" />
-                        <span>Muuji Half Plots</span>
-                      </span>
-                      <span className="text-[10.5px] opacity-75">
-                        {showHalfPlots ? 'Muuqda' : 'Qarsoon'}
-                      </span>
-                    </label>
-
-                    {/* Labels & Display Properties for Active Project */}
-                    <div className="pt-1.5 mt-1 border-t border-current/10 space-y-1.5">
-                      <span className="block px-1 text-[10.5px] font-bold opacity-75">
-                        Sumadaha &amp; Muuqaalka (Labels &amp; Display):
-                      </span>
-                      <div className="grid grid-cols-2 gap-1.5 px-1">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={showPlotLabels}
-                            onChange={(e) => setShowPlotLabels(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                          />
-                          <span>Plot IDs</span>
-                        </label>
-                        <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer select-none">
-                          <input
-                            type="checkbox"
-                            checked={showBlockLabels}
-                            onChange={(e) => setShowBlockLabels(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                          />
-                          <span>Block IDs</span>
-                        </label>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 px-1">
-                        <span className="text-[11px] font-semibold opacity-80">
-                          Midabka Plots:
-                        </span>
-                        <div className="inline-flex rounded-lg border border-current/20 p-0.5 text-[10px] font-bold">
-                          {[
-                            { val: 1, label: 'Buuxa' },
-                            { val: 0.6, label: 'Dhexe' },
-                            { val: 0.3, label: 'Khafiif' },
-                          ].map((opt) => (
-                            <button
-                              key={opt.label}
-                              type="button"
-                              onClick={() => setPlotOpacityScale(opt.val)}
-                              className={`px-2 py-0.5 rounded-md cursor-pointer transition-colors ${
-                                Math.abs(plotOpacityScale - opt.val) < 0.05
-                                  ? 'bg-[#22C55E] text-[#05130B]'
-                                  : 'opacity-75 hover:opacity-100'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Extra GeoJSON Overlay Layers from 20+ simultaneous files */}
-                    {subdivisionState.extraOverlayLayers &&
-                      subdivisionState.extraOverlayLayers.length > 0 && (
-                        <div className="pt-1.5 mt-1 border-t border-current/10 space-y-1">
-                          <div className="px-1 text-[10.5px] font-bold opacity-75">
-                            Lakabyada Dheeraadka ah ({subdivisionState.extraOverlayLayers.length}):
-                          </div>
-                          {layersVisible.extraLayers && (
-                            <div className="max-h-32 overflow-y-auto pl-2 space-y-1">
-                              {subdivisionState.extraOverlayLayers.map((ex) => {
-                                const checked = !hiddenExtraLayerIds[ex.id];
-                                const totalFeats =
-                                  ex.polygonsLonLat.length +
-                                  ex.linesLonLat.length +
-                                  ex.pointsLonLat.length;
-                                return (
-                                  <label
-                                    key={ex.id}
-                                    className="w-full flex items-center justify-between gap-2 text-[11px] font-medium rounded px-1 py-0.5 cursor-pointer select-none hover:bg-current/5"
-                                  >
-                                    <span className="inline-flex items-center gap-1.5 min-w-0">
-                                      <input
-                                        type="checkbox"
-                                        checked={checked}
-                                        onChange={() =>
-                                          setHiddenExtraLayerIds((prev) => ({
-                                            ...prev,
-                                            [ex.id]: !prev[ex.id],
-                                          }))
-                                        }
-                                        className="w-3 h-3 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                                      />
-                                      <span
-                                        style={{ backgroundColor: ex.colorHex }}
-                                        className="w-2.5 h-2.5 rounded-xs shrink-0"
-                                      />
-                                      <span className="truncate">{ex.name}</span>
-                                    </span>
-                                    <span className="text-[10px] opacity-70 tabular-nums shrink-0">
-                                      {totalFeats}
-                                    </span>
-                                  </label>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                    {(basemapMode === 'satellite' || basemapMode === 'google_satellite') && (
-                      <label className="w-full flex items-center justify-between gap-2 font-semibold rounded-md px-1 py-0.5 cursor-pointer select-none">
-                        <span className="inline-flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={showHybridLabels}
-                            onChange={(e) => setShowHybridLabels(e.target.checked)}
-                            className="w-3.5 h-3.5 rounded accent-[#16A34A] cursor-pointer shrink-0"
-                          />
-                          <span>Magacyada Magaalooyinka (Satellite / Hybrid)</span>
-                        </span>
-                      </label>
                     )}
                   </div>
 
@@ -6643,6 +6347,9 @@ export const InteractiveGisMapDashboard: React.FC<InteractiveGisMapDashboardProp
         }
         onZoomToLayer={zoomToTargetLayerKey}
         onUpdateSubdivisionState={onUpdateSubdivisionState}
+        activeCaseIds={activeCaseIds}
+        onToggleProjectActive={onToggleProjectActive}
+        onToggleProjectMapVisibility={onToggleProjectMapVisibility}
         onNotify={onNotify}
       />
 

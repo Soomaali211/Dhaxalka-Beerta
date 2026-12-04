@@ -88,6 +88,7 @@ import {
 
 interface PrintLayoutDesignerViewProps {
   activeCaseId: string;
+  activeCaseIds?: string[];
   savedCases: SavedInheritanceCase[];
   liveSubdivisionState: LandSubdivisionState;
   liveSubdivisionResult: SubdivisionComputationResult | null;
@@ -100,6 +101,7 @@ interface PrintLayoutDesignerViewProps {
 
 export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = ({
   activeCaseId,
+  activeCaseIds,
   savedCases,
   liveSubdivisionState,
   liveSubdivisionResult,
@@ -1072,6 +1074,8 @@ export const PrintLayoutDesignerView: React.FC<PrintLayoutDesignerViewProps> = (
               activePageId={resolvedPageId}
               selectedElement={selectedElement}
               activeMapFrame={activeMapFrame}
+              savedCases={savedCases}
+              activeCaseIds={activeCaseIds}
               onClose={() => setOpenRightTab(null)}
               onSelectElement={(id) => setSelectedElementId(id)}
               onUpdateElement={handleUpdateElement}

@@ -101,6 +101,7 @@ interface LeftDrawerContentProps {
   onZoomMapExtent: (mapId: string, factor: number) => void;
   onResetMapExtent: (mapId: string) => void;
   onStartAddMapTool: () => void;
+  activeCaseIds?: string[];
 }
 
 const BOUNDARY_CLIP_ITEMS: {
@@ -865,6 +866,7 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
   onZoomMapExtent,
   onResetMapExtent,
   onStartAddMapTool,
+  activeCaseIds = [],
 }) => {
   const initialMapSubTab: 'layers' | 'labels' | 'clipping' =
     tab === 'labels' ? 'labels' : tab === 'clipping' ? 'clipping' : 'layers';
@@ -1031,11 +1033,36 @@ export const PrintLayoutLeftDrawerContent: React.FC<LeftDrawerContentProps> = ({
                     }}
                     className="w-full min-h-[38px] rounded-xl bg-[#060d18] border border-[#223250] px-2.5 text-xs font-semibold text-[#e8eef7]"
                   >
-                    {savedCases.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.caseName} ({c.referenceNumber})
-                      </option>
-                    ))}
+                    {(() => {
+                      const openCases = savedCases.filter(
+                        (c) => (activeCaseIds && activeCaseIds.includes(c.id)) || c.visibleOnMap
+                      );
+                      const otherCases = savedCases.filter(
+                        (c) => !((activeCaseIds && activeCaseIds.includes(c.id)) || c.visibleOnMap)
+                      );
+                      return (
+                        <>
+                          {openCases.length > 0 && (
+                            <optgroup label="Project-yada Furan (Open / Active)">
+                              {openCases.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  ⭐ {c.caseName} ({c.referenceNumber})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {otherCases.length > 0 && (
+                            <optgroup label="Projects-ka Kale ee Keydsan">
+                              {otherCases.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.caseName} ({c.referenceNumber})
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </>
+                      );
+                    })()}
                   </select>
                 </div>
 
@@ -1659,6 +1686,8 @@ interface RightDrawerContentProps {
   onInsertShape: (kind: ShapeKind) => void;
   onInsertTable: (mode: 'manual' | 'gis_blocks' | 'gis_plots') => void;
   onReorderZIndex: (elementId: string, dir: 'front' | 'back') => void;
+  savedCases?: SavedInheritanceCase[];
+  activeCaseIds?: string[];
 }
 
 export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = ({
@@ -1667,6 +1696,8 @@ export const PrintLayoutRightDrawerContent: React.FC<RightDrawerContentProps> = 
   activePageId,
   selectedElement,
   activeMapFrame = null,
+  savedCases = [],
+  activeCaseIds = [],
   onClose,
   onSelectElement,
   onUpdateElement,

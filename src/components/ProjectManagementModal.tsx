@@ -16,6 +16,7 @@ import {
   SubdivisionComputationResult,
 } from '../types/landSubdivision';
 import { createAuditEntry } from '../utils/landSubdivisionEngine';
+import { isCaseVisibleOnMap } from '../utils/caseManagementEngine';
 
 export type ProjectManagementTab = 'projects' | 'layers';
 
@@ -263,6 +264,9 @@ interface ProjectManagementModalProps {
   onEnsureExtraLayersMasterVisible: () => void;
   onZoomToLayer: (targetKey: string) => void;
   onUpdateSubdivisionState?: React.Dispatch<React.SetStateAction<LandSubdivisionState>>;
+  activeCaseIds?: string[];
+  onToggleProjectActive?: (projectId: string) => void;
+  onToggleProjectMapVisibility?: (projectId: string, nextVisible?: boolean) => void;
   onNotify: (title: string, message: string) => void;
 }
 
@@ -271,6 +275,7 @@ export const ProjectManagementModal: React.FC<ProjectManagementModalProps> = ({
   onClose,
   savedCases,
   activeCaseId,
+  activeCaseIds,
   activeCase,
   onSelectProject,
   onCreateProject,
@@ -285,6 +290,8 @@ export const ProjectManagementModal: React.FC<ProjectManagementModalProps> = ({
   onEnsureExtraLayersMasterVisible,
   onZoomToLayer,
   onUpdateSubdivisionState,
+  onToggleProjectActive,
+  onToggleProjectMapVisibility,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<ProjectManagementTab>('projects');
@@ -597,7 +604,7 @@ export const ProjectManagementModal: React.FC<ProjectManagementModalProps> = ({
                 </div>
 
                 {savedCases.map((proj) => {
-                  const isActive = proj.id === activeCaseId;
+                  const isActive = (activeCaseIds && activeCaseIds.includes(proj.id)) || proj.id === activeCaseId;
                   const snap = proj.landSubdivisionSnapshot as Partial<LandSubdivisionState> | undefined;
                   const extraCount = snap?.extraOverlayLayers?.length || 0;
                   const hasAnyData =
@@ -645,16 +652,55 @@ export const ProjectManagementModal: React.FC<ProjectManagementModalProps> = ({
                           </div>
                         </div>
 
-                        {!isActive && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectProject(proj)}
-                            data-testid={`pm-open-project-btn-${proj.id}`}
-                            className="min-h-[34px] px-3 rounded-lg bg-[#16263D] hover:bg-[#22C55E] hover:text-[#05130B] border border-[#2E4366] text-xs font-extrabold text-[#F8FAFC] transition-colors cursor-pointer shrink-0"
-                          >
-                            Fur
-                          </button>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onToggleProjectActive && (
+                            <button
+                              type="button"
+                              onClick={() => onToggleProjectActive(proj.id)}
+                              title={isActive ? 'Ka dhig Inactive' : 'Ka dhig Active Project'}
+                              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                                isActive
+                                  ? 'bg-[#0F241D] border-[#22C55E]/50 text-[#22C55E]'
+                                  : 'bg-[#16263D] border-[#2E4366] text-[#94A3B8]'
+                              }`}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>{isActive ? 'Active' : 'Aktivso'}</span>
+                            </button>
+                          )}
+                          {onToggleProjectMapVisibility && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const vis = isCaseVisibleOnMap(proj, activeCaseId);
+                                onToggleProjectMapVisibility(proj.id, !vis);
+                              }}
+                              title={isCaseVisibleOnMap(proj, activeCaseId) ? 'Ka qari khariirada' : 'Ku dar khariirada'}
+                              className={`min-h-[34px] px-2.5 rounded-lg border text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                                isCaseVisibleOnMap(proj, activeCaseId)
+                                  ? 'bg-[#0F241D] border-[#22C55E]/50 text-[#22C55E]'
+                                  : 'bg-[#16263D] border-[#2E4366] text-[#94A3B8]'
+                              }`}
+                            >
+                              {isCaseVisibleOnMap(proj, activeCaseId) ? (
+                                <Eye className="w-3.5 h-3.5" />
+                              ) : (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isCaseVisibleOnMap(proj, activeCaseId) ? 'Muuqda' : 'Furan'}</span>
+                            </button>
+                          )}
+                          {!isActive && (
+                            <button
+                              type="button"
+                              onClick={() => onSelectProject(proj)}
+                              data-testid={`pm-open-project-btn-${proj.id}`}
+                              className="min-h-[34px] px-3 rounded-lg bg-[#16263D] hover:bg-[#22C55E] hover:text-[#05130B] border border-[#2E4366] text-xs font-extrabold text-[#F8FAFC] transition-colors cursor-pointer shrink-0"
+                            >
+                              Fur
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );

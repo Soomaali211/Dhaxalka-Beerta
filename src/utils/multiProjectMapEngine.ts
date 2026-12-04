@@ -211,7 +211,10 @@ export function computeCoVisibleProjectOverlays(params: {
       sc.landSubdivisionSnapshot,
       sc.hasMapGeometry
     );
-    const hasMap = doesSubdivisionHaveGeometry(subState);
+    if (subState.boundaryItems.length > 0 && subState.selectedBoundaryIndex < 0) {
+      subState.selectedBoundaryIndex = 0;
+    }
+    const hasMap = doesSubdivisionHaveGeometry(subState) || subState.boundaryItems.length > 0;
     const hasPartial = hasAnySubdivisionLayers(subState);
     if (!hasMap && !hasPartial) return;
 
@@ -243,7 +246,10 @@ export function computeCoVisibleProjectOverlays(params: {
     let clipCtx: OfficialBoundaryClipContext | null = null;
 
     if (hasMap) {
-      const bItem = subState.boundaryItems[subState.selectedBoundaryIndex] || null;
+      const bItem =
+        subState.boundaryItems[subState.selectedBoundaryIndex >= 0 ? subState.selectedBoundaryIndex : 0] ||
+        subState.boundaryItems[0] ||
+        null;
       const sCand =
         subState.selectedSampleIndex >= 0
           ? subState.sampleCandidates[subState.selectedSampleIndex] || null

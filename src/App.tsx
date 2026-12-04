@@ -239,6 +239,8 @@ export default function App() {
 
   const [savedCases, setSavedCases] = useState<SavedInheritanceCase[]>(initialWorkspace.cases);
   const [activeCaseId, setActiveCaseId] = useState<string>(initialWorkspace.activeCase.id);
+  const [activeCaseIds, setActiveCaseIds] = useState<string[]>([initialWorkspace.activeCase.id]);
+
 
   const [heirsInput, setHeirsInput] = useState<HeirsInput>(() =>
     JSON.parse(JSON.stringify(initialWorkspace.activeCase.heirsInput))
@@ -412,6 +414,25 @@ export default function App() {
       toastTimerRef.current = null;
     }, 4500);
   }, []);
+
+  const handleToggleProjectActive = useCallback(
+    (projectId: string) => {
+      setActiveCaseIds((prev) => {
+        const exists = prev.includes(projectId);
+        if (exists) {
+          if (prev.length <= 1) return prev;
+          return prev.filter((id) => id !== projectId);
+        } else {
+          return [...prev, projectId];
+        }
+      });
+      setSavedCases((prev) =>
+        prev.map((c) => (c.id === projectId ? { ...c, visibleOnMap: true } : c))
+      );
+      showToast('Active Status Updated', `Project active status updated.`);
+    },
+    [showToast]
+  );
 
   const handleDismissWelcomeSplash = useCallback((target?: PrimaryDestination) => {
     try {
@@ -1568,6 +1589,7 @@ export default function App() {
           {activeDestination === 'khariidad' && (
             <InteractiveGisMapDashboard
               activeCaseId={activeCaseId}
+              activeCaseIds={activeCaseIds}
               activeCase={activeCase}
               currentHasMap={currentHasMap}
               subdivisionState={subdivisionState}
@@ -1578,6 +1600,7 @@ export default function App() {
               onSelectTargetScope={setSelectedTargetScope}
               onSelectSavedCase={handleSelectSavedCase}
               onToggleProjectMapVisibility={handleToggleProjectVisibleOnMap}
+              onToggleProjectActive={handleToggleProjectActive}
               onCreateProject={handleCreateProjectFromMap}
               onLoadSampleFarmForActiveCase={handleLoadSampleFarmForActiveCase}
               onUploadGeoJsonFile={handleQuickGeoJsonUploadFromDashboard}
@@ -1603,6 +1626,7 @@ export default function App() {
           {activeDestination === 'print_layout' && (
             <PrintLayoutDesignerView
               activeCaseId={activeCaseId}
+              activeCaseIds={activeCaseIds}
               savedCases={savedCases}
               liveSubdivisionState={subdivisionState}
               liveSubdivisionResult={subdivisionResult}
